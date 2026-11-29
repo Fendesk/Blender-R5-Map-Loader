@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender R5 Map Loader",
     "author": "Fendesk",
-    "version": (0, 15, 1),
+    "version": (0, 25, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > R5 Map Loader  |  File > Import",
     "description": "Loads R5Reloaded / Apex map exports (.mprt, .cast, .ent, .vpk, .nut) with instancing, "
@@ -9,14 +9,25 @@ bl_info = {
     "category": "Import-Export",
 }
 
+# Layout of the add-on:
+#   formats/     readers / writers of the export files (.cast, .mprt, .ent, .nut, VPK)
+#   importer/    the map import (operators), the model library, the progress bar, the Outliner
+#   instancing/  Geometry Nodes instancers, LODs and culling, regions / POIs, visibility, optimisation
+#   world/       sky and fog, city lights, effects and water, movers, banners, camera, Cycles setup
+#   interface/   the settings (scene properties) and the sidebar panels
+
 # Installing a new version over a loaded one (or Reload Scripts) can leave the OLD submodules in sys.modules:
 # "from . import x" would then mix old and new code (e.g. old settings without the new properties).
 # Reload every submodule already imported, dependencies first.
 import importlib as _importlib  # noqa: E402
 import sys as _sys  # noqa: E402
 
-for _n in ("placement", "castfile", "castwriter", "vpk", "library", "lights", "regions", "gn_instancer",
-           "lod_system", "motion", "optimize", "visibility", "sky", "cycles_setup", "properties", "operators", "ui"):
+_ORDER = ("importer.progress", "formats.placement", "formats.castfile", "formats.castwriter", "formats.vpk",
+          "importer.library", "world.lights", "instancing.regions", "instancing.gn_instancer",
+          "instancing.lod_system", "world.motion", "world.effects", "world.banners", "importer.outliner",
+          "instancing.optimize", "instancing.visibility", "world.sky", "world.cycles_setup", "world.camera",
+          "interface.properties", "importer.operators", "interface.ui")
+for _n in _ORDER:
     _m = _sys.modules.get(f"{__name__}.{_n}")
     if _m is not None:
         try:
@@ -26,11 +37,24 @@ for _n in ("placement", "castfile", "castwriter", "vpk", "library", "lights", "r
 
 import bpy  # noqa: E402
 
-from . import (placement, castfile, castwriter, library, lights, regions, gn_instancer,  # noqa: E402
-               lod_system, motion, optimize, visibility, vpk, sky, cycles_setup, properties, operators, ui)
+# (same order as before the sub-packages: some modules import others while they load)
+from .formats import placement, castfile, castwriter  # noqa: E402
+from .importer import library  # noqa: E402
+from .world import lights  # noqa: E402
+from .instancing import regions, gn_instancer, lod_system  # noqa: E402
+from .world import motion, effects, banners  # noqa: E402
+from .importer import outliner  # noqa: E402
+from .instancing import optimize, visibility  # noqa: E402
+from .formats import vpk  # noqa: E402
+from .world import sky, cycles_setup, camera  # noqa: E402
+from .importer import progress  # noqa: E402
+from .interface import properties  # noqa: E402
+from .importer import operators  # noqa: E402
+from .interface import ui  # noqa: E402
 
 # regions first: its POI type is used by the settings (properties also registers the light type of lights.py).
-_MODULES = (regions, properties, operators, motion, optimize, visibility, sky, cycles_setup, ui, lights, lod_system)
+_MODULES = (regions, properties, operators, motion, optimize, visibility, sky, cycles_setup, camera, progress, ui, lights,
+            lod_system, effects, banners, outliner)
 
 
 def register():
