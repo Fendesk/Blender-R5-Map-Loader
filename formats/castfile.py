@@ -1,16 +1,3 @@
-"""Cast file reader (RSX and Legion+ exports), pure Python + numpy.
-
-No external add-on is required. Reads the modl / mesh / matl / file nodes;
-skeletons and weights are ignored (static props).
-
-- RSX: a single .cast can hold several modl nodes "<name>_LOD<i>" -> one object per LOD.
-- Textures: the role is taken from the file name (..._albedoTexture, ..._col, ..._nml, ..._gls...)
-  then from the slot name; a file copied into several folders is only loaded once.
-- Overlays (decals, _b2t, _bt...) are pushed along their normals -> no z-fighting.
-- Faces using tool materials (triggers, clip, blocklight...) go to separate objects tagged
-  "r5_group" so they can be hidden.
-"""
-
 import os
 import re
 import struct
@@ -22,17 +9,16 @@ import numpy as np
 from ..importer import progress
 from .placement import long_path, walk_root
 
-# property id -> (numpy dtype, components)
 _PROP = {
-    0x62: ("<u1", 1),   # b
-    0x68: ("<u2", 1),   # h
-    0x69: ("<u4", 1),   # i
-    0x6C: ("<u8", 1),   # l
-    0x66: ("<f4", 1),   # f
-    0x64: ("<f8", 1),   # d
-    0x7632: ("<f4", 2),  # 2v
-    0x7633: ("<f4", 3),  # 3v
-    0x7634: ("<f4", 4),  # 4v
+    0x62: ("<u1", 1),
+    0x68: ("<u2", 1),
+    0x69: ("<u4", 1),
+    0x6C: ("<u8", 1),
+    0x66: ("<f4", 1),
+    0x64: ("<f8", 1),
+    0x7632: ("<f4", 2),
+    0x7633: ("<f4", 3),
+    0x7634: ("<f4", 4),
 }
 _STR = 0x73
 _HDR = struct.Struct("<IIQII")
@@ -45,19 +31,11 @@ def _tag(s):
 
 T_ROOT, T_MODL, T_MESH, T_MATL, T_FILE, T_BONE = (_tag(t) for t in ("root", "modl", "mesh", "matl", "file", "bone"))
 
-# Animated models (a real skeleton: loot bins, Tridents, MRVNs, replicators, elevator doors...) are exported
-# Y-up, forward +Z (Maya axes), unlike static props (one "static_prop" bone, Z-up). Measured on Olympus: loot
-# bin height on Y (0..65), Trident length on Z with its brake lights at -Z, door thickness on Z. Game axes:
-# x = file z (forward), y = file x, z = file y (up).
 Y_UP_TO_Z_UP = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 _STATIC_BONES = {"static_prop", ""}
 
-# Custom property names (kept from older versions so existing .blend files keep working)
 GROUP_KEY = "apx_group"
 
-# --------------------------------------------------------------------------
-# Material / model classification by name
-# --------------------------------------------------------------------------
 GROUPS = (
     ("trigger", "Triggers"),
     ("tool", "Tool brushes (clip, blocklight, skybox...)"),
@@ -72,14 +50,10 @@ _GROUP_RE = (
                         r"occluder|areaportal|hint|skip|caulk|origin_brush)($|_)")),
     ("fx", re.compile(r"godray|god_ray|lightshaft|light_shaft|volumetric|light_beam|lightbeam|sunbeam|sun_beam|"
                       r"light_cone|lightcone|(^|_)atmosphere(_|$)|(^|_)haze(_|$)|dust_motes")),
-    # Effect cards baked into props: crossed planes with a mist / steam texture that are animated particles
-    # in game (vent_climatizer_mesh_idle02 = the big mist next to the cloud-seeding climatizer vents)
     ("particle", re.compile(r"_mesh_idle|(^|_)fog_all($|_)|(^|_)(mist|steam|smoke|vapou?r|exhaust)(_|$)")),
     ("gamemode", re.compile(r"^ar_.*(barrier|border|objective)|(^|_)(oob|out_of_bounds)($|_)")),
-    # dev_*_light = light panels that are visible in game: not part of the "dev" group
     ("dev", re.compile(r"^dev_(?!.*light)|^test_|maya_test|^_default$|^default$")),
 )
-# Whole models that are light shafts / atmosphere volumes (opaque ellipses/cones in Blender)
 FX_MODEL_RE = re.compile(r"godray|god_ray|(^|_)atmosphere(_|$)|lightshaft|light_shaft|volumetric|light_beam|"
                          r"sunbeam|sun_beam|light_cone|fog_volume|fogvolume|dust_motes")
 _OVERLAY_RE = re.compile(r"_b2t($|_)|_bt($|_)|transparent|decal|(^|_)dcl|overlay|stencil|grime|graffiti|puddle|"
@@ -91,21 +65,15 @@ _CUTOUT_RE = re.compile(r"(?:^|[_\-\s\d])(?:leaf|leaves|foliage|grass|fern|bush|
                         r"moss_clump|flower|weed|fence|chainlink|chain_link|grate|grating|net|alpha|cutout|hair|"
                         r"fx|glass|lily|lilypad|lotus|petal|algae|kelp|seaweed|reed|cattail|clover)")
 
-# Water surfaces. The game draws them with a water shader (depth colour, fog, foam from the depth): their albedo
-# is often an 8x8 white placeholder (district_water_01_depth, canyonlands_river_water_02_depth) or a pale texture
-# tinted by the shader, and the second layer of "<water>_<water foam>_bm" is foam the game shows by depth, not
-# by vertex alpha. Rebuilt as dark, glossy water (see _water_fix).
 _WATER_RE = re.compile(r"water|whirlpool|ocean")
 _WATER_SURFACE_RE = re.compile(r"depth|shallow|murky|pool|whirlpool|river|ocean|hellscape|canal|wild|volatile|lake|pond")
 _NOT_WATER_RE = re.compile(r"underwater|under_water|puddle|stain|tiles|floor|fall|splash|drip|caustic|decal|sign|"
                            r"ingot|treatment|bottle|tank|tower|_b2t|_bt$|fountain_modern|windswept|landscape")
 _GROUND_RE = re.compile(r"mud|dirt|sand|ground|concrete|rock|grass|soil|gravel|metal|wall|moss")
-WATER_TINT = (0.020, 0.055, 0.060)      # linear: dark blue-green, the colour of deep water in the game
-WATER_LUMA = 0.10                       # water albedos are scaled to this mean brightness
+WATER_TINT = (0.020, 0.055, 0.060)
+WATER_LUMA = 0.10
 
 
-# Colour of a surface whose textures exist nowhere (retail terrain layers r5mex did not write, trims of a
-# Flowstate export...), guessed from its name: better than the white of an empty material, which looks like snow.
 _NAME_COLORS = (
     (r"pink", (0.30, 0.16, 0.19)), (r"blue_green|bluegreen|stasis", (0.06, 0.13, 0.11)),
     (r"moss|algae", (0.07, 0.11, 0.04)), (r"grass|meadow|clover|lawn|turf", (0.10, 0.14, 0.05)),
@@ -132,19 +100,14 @@ def name_color(name):
 def is_water_material(name):
     low = name.lower()
     if "foam" in low and "depth" not in low:
-        return False            # foam / rapids (canyonlands_river_water_foam_01): light in the game too
+        return False
     return bool(_WATER_RE.search(low) and _WATER_SURFACE_RE.search(low) and not _NOT_WATER_RE.search(low))
 
 
-# Moving water laid over the still water: foam, rapids, waterfalls, fountains, wave cards. In game their vertex
-# alpha fades them into the water below (a hard seam between calm and fast water otherwise) and their vertex
-# colour is not a tint (district_waves: dark grey, which turned the waves into black cards).
 _FLOW_RE = re.compile(r"waterfall|water_?fall|foam|rapid|cascade|(^|_)waves?(_|$|\d)|fountain|splash|river_water|"
                       r"(^|_)fast($|_)")
 _NOT_FLOW_RE = re.compile(r"glow|decal|puddle|stain|caustic|drip|dispenser|pipe|tiles|floor|lily|styro|_ilm|"
                           r"underwater|under_water|wall|marble|concrete|metal|seat")
-# Water materials whose "emissive" texture is not a light (waterpool_06_vc, waterfall_badlands_rapid_03,
-# caustic_water_01): the game uses it for reflections / foam brightness, in Blender the water glowed at night.
 _WATERISH_RE = re.compile(r"water|ocean|river|rapid|foam|caustic|wave|fountain|pool")
 _REAL_GLOW_RE = re.compile(r"glow|lava|magma|neon|light|lamp|screen|holo")
 
@@ -160,19 +123,17 @@ def _water_glow_off(name):
 
 
 def _water_layers(name):
-    """(layer 1 is water, layer 2 is water) of a blend material name ("a_to_b_bm" or "a_b_bm")."""
     low = name.lower()
     if "_to_" in low:
         a, b = low.split("_to_", 1)
     elif _GROUND_RE.match(low):
-        return False, True      # "mud_01_divided_wetlands_water_depth_01_bm": ground, then water
+        return False, True
     else:
         return True, not _GROUND_RE.search(low)
     return (bool(_WATER_RE.search(a)) and not _GROUND_RE.search(a), bool(_WATER_RE.search(b)) and not _GROUND_RE.search(b))
 
 
 def _image_luma(img):
-    """Mean brightness of an image (sampled), or None."""
     try:
         w, h = img.size
         if not w or not h:
@@ -184,9 +145,7 @@ def _image_luma(img):
     rgb = px.reshape(-1, 4)[:: max(1, (w * h) // 20000), :3]
     return float((rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32)).mean())
 
-# Blend materials ("_bm"): two layers (albedo/albedo2, normal/normal2, gloss/gloss2...)
 _BM_RE = re.compile(r"_bm($|_)")
-# ... which are still real overlays when their name says so
 _BM_OVERLAY_RE = re.compile(r"transparent|decal|_b2t($|_)|_bt($|_)")
 
 MAT_VERSION = 22
@@ -212,7 +171,6 @@ def is_overlay(name):
     low = name.lower()
     if _OVERLAY_RE.search(low) is None:
         return False
-    # "..._water_puddles_bm", "..._grime_bm": full surfaces blending two layers, not decals
     if _BM_RE.search(low) and not _BM_OVERLAY_RE.search(low):
         return False
     return True
@@ -222,15 +180,11 @@ def is_vctint(name):
     return _VCTINT_RE.search(name.lower()) is not None
 
 
-# --------------------------------------------------------------------------
-# Reading
-# --------------------------------------------------------------------------
 POOL_DIR = "_shared_textures"
-_pools = {}       # start folder -> {lowercase file name: path} (or None)
+_pools = {}
 
 
 def _pool_lookup(start_dir, name):
-    """Textures gathered in a "_shared_textures" folder (de-duplicated copy of a map)."""
     idx = _pools.get(start_dir, False)
     if idx is False:
         idx = None
@@ -259,7 +213,6 @@ def _pool_lookup(start_dir, name):
 
 
 def _read_file(path, tries=4):
-    """Read with retries: an external / sleeping drive can return transient errors."""
     last = None
     for i in range(tries):
         try:
@@ -287,7 +240,7 @@ class CastMaterial:
     def __init__(self):
         self.name = ""
         self.type = ""
-        self.slots = {}   # slot -> hash
+        self.slots = {}
 
 
 class CastFile:
@@ -295,11 +248,11 @@ class CastFile:
         self.path = path
         self.dir = os.path.dirname(path)
         self.meshes = []
-        self.models = []      # modl node names (RSX: "<name>_LOD<i>")
-        self.materials = {}   # hash -> CastMaterial
-        self.files = {}       # hash -> path
-        self.bones = []       # bone names (only used to tell animated models apart)
-        self.up = ""          # "y" / "z" when the exporter says it (modl property "up")
+        self.models = []
+        self.materials = {}
+        self.files = {}
+        self.bones = []
+        self.up = ""
         self._cur_modl = 0
         self._buf = _read_file(path)
         magic, _ver, roots, _flags = struct.unpack_from("<4sIII", self._buf, 0)
@@ -382,7 +335,6 @@ class CastFile:
 
     @property
     def y_up(self):
-        """Animated model exported Y-up (see Y_UP_TO_Z_UP)."""
         if self.up:
             return self.up == "y"
         return any(b.lower() not in _STATIC_BONES for b in self.bones)
@@ -395,7 +347,6 @@ class CastFile:
         p = p if os.path.isabs(p) else os.path.join(self.dir, p)
         if os.path.isfile(long_path(p)):
             return long_path(p)
-        # RSX: the reference may have no extension, or the export may be .dds/.tga
         base = os.path.splitext(p)[0]
         for ext in (".png", ".dds", ".tga", ".PNG", ".DDS"):
             if os.path.isfile(long_path(base + ext)):
@@ -410,11 +361,7 @@ class CastFile:
         self._buf = None
 
 
-# --------------------------------------------------------------------------
-# Textures
-# --------------------------------------------------------------------------
 _ROLE_KEYS = (
-    # (pattern at the end of the file name / slot name, role). Order = priority.
     ("albedo2texture", "albedo2"), ("gloss2texture", "gloss2"), ("spec2texture", "specular2"),
     ("specular2texture", "specular2"), ("detailtexture", "detail"),
     ("albedotexture", "albedo"), ("diffusetexture", "albedo"), ("basecolor", "albedo"),
@@ -425,7 +372,6 @@ _ROLE_KEYS = (
     ("illumtexture", "emissive"), ("opacitymultiplytexture", "opacity"), ("opacitytexture", "opacity"),
     ("layerblendtexture", "layerblend"),
 )
-# RSX short suffixes (s_TextureTypeMap)
 _SHORT = {"col": "albedo", "nml": "normal", "spc": "specular", "gls": "gloss", "ao": "ao", "cav": "cavity",
           "ehl": "emissive", "ehm": "emissivemul", "ilm": "emissive", "opa": "opacity", "msk": "mask",
           "det": "detail", "tnt": "tint", "sctr": "scatter", "thk": "thickness"}
@@ -433,26 +379,17 @@ _SLOT = {"albedo": "albedo", "diffuse": "albedo", "color": "albedo", "normal": "
          "specular": "specular", "spec": "specular", "ao": "ao", "cavity": "cavity", "emissive": "emissive",
          "emission": "emissive", "opacity": "opacity", "roughness": "roughness", "metallic": "metallic",
          "metal": "metallic"}
-# WHOLE words of a material name that indicate a real emissive (Legion+ often puts the AO in the
-# "emissive" slot: "rock_lava_*" is volcanic rock, not glowing lava).
 _EMISSIVE_WORDS = {"light", "lights", "lamp", "lamps", "screen", "screens", "emissive", "emis", "glow", "neon",
                    "holo", "led", "leds", "monitor", "illum", "lit", "lightstrip"}
 _EMISSIVE_RE = re.compile(r"lava_(river|flow|fall|pool|stream)|magma|molten")
-# Legion+ names the slots by POSITION (albedo, normal, gloss, specular, emissive, ao, cavity), whatever
-# the shader. Blend materials store [albedo, albedo2, normal, normal2, gloss, gloss2, spec]:
 _BM_SLOT_ROLES = {"albedo": "albedo", "normal": "albedo2", "gloss": "normal", "specular": "normal2",
                   "emissive": "gloss", "ao": "gloss2", "cavity": "specular"}
 
 
 def texture_roles(cast, cm, name):
-    """role -> texture hash. Roles found in the file names win; slot names (positional) only fill
-    the roles still missing, using the blend-material layout when needed.
-    Returns (roles, unnamed slots [(slot, hash)])."""
     named, unnamed = {}, []
     for slot, h2 in cm.slots.items():
         if isinstance(h2, str) and h2.startswith("lib:"):
-            # texture found by material name (_fill_from_library): the slot name is its role. The file may be
-            # layer 2 of a blend material ("..._to_<this material>_bm_albedo2Texture.png") used as layer 1 here
             role = role_from_filename(f"lib_{slot}.png")
         else:
             role = role_from_filename(cast.texture_path(h2))
@@ -475,7 +412,6 @@ def texture_roles(cast, cm, name):
 
 
 def _mask_like(img):
-    """Grey-scale image with some variation (opacity / blend mask), i.e. not a normal map or a colour map."""
     try:
         w, h = img.size
         if not w or not h:
@@ -493,7 +429,7 @@ def role_from_filename(path):
     if not path:
         return None
     stem = os.path.splitext(os.path.basename(path))[0].lower()
-    stem = re.sub(r"_(\d{3}|level\d+)$", "", stem)   # RSX arrays / mips
+    stem = re.sub(r"_(\d{3}|level\d+)$", "", stem)
     for key, role in _ROLE_KEYS:
         if stem.endswith(key) or ("_" + key) in stem:
             return role
@@ -515,7 +451,7 @@ def _png_has_alpha(path):
         with open(long_path(path), "rb") as f:
             head = f.read(33)
         if head[:8] != b"\x89PNG\r\n\x1a\n":
-            return True   # dds/tga: assume there may be alpha
+            return True
         return head[25] in (4, 6)
     except OSError:
         return False
@@ -531,9 +467,6 @@ def clear_image_cache():
     _light_cache.clear()
 
 
-# Texture libraries: folders searched by MATERIAL NAME when a material has no texture file of its own
-# (RSX model exports without textures, R5Flowstate collision materials...): "<material>_<slot>Texture.png"
-# files of the game caches (_shared_textures) and of Legion+ exports (_models/*/_images).
 _tex_libs = []
 _tex_index = {"idx": None}
 _TEX_EXT = (".png", ".dds", ".tga")
@@ -551,7 +484,6 @@ def set_texture_libraries(dirs):
 
 
 def material_textures(name):
-    """{"albedoTexture": path, ...} found for this material name in the texture libraries."""
     if not _tex_libs or not name:
         return {}
     idx = _tex_index["idx"]
@@ -568,9 +500,6 @@ def material_textures(name):
                     if cut <= 0 or not stem[cut + 1:].lower().endswith("texture"):
                         continue
                     idx.setdefault(stem[:cut].lower(), {}).setdefault(stem[cut + 1:], long_path(os.path.join(root, f)))
-        # Layers of the blend materials "<a>_to_<b>_bm": albedo/normal/gloss/spec = material a, albedo2/normal2...
-        # = material b. Retail terrain layers (Broken Moon: divided_cracked_moon_sand_01, the grasses...) are
-        # written without their own texture files, but every transition between two layers holds both.
         derived = {}
         for mat, slots in idx.items():
             m = _BM_PAIR_RE.match(mat)
@@ -593,8 +522,6 @@ _BM_PAIR_RE = re.compile(r"^(.+?)_to_(.+)_bm$")
 
 
 def _fill_from_library(cast, cm, name):
-    """When none of the material's own textures exists, take the textures of the same material name from the
-    texture libraries."""
     if cm is None or not _tex_libs:
         return
     for h2 in cm.slots.values():
@@ -612,7 +539,6 @@ def _fill_from_library(cast, cm, name):
 
 
 def _exists(path, tries=3):
-    """isfile with retries: external / sleeping drives sometimes report existing files as missing."""
     if path in _img_missing:
         return False
     for i in range(tries):
@@ -635,7 +561,6 @@ def _load_image(path, tries=3):
 
 
 def _image(path, non_color):
-    """Load an image only once, even if it is copied into several folders."""
     if not path or not _exists(path):
         return None
     try:
@@ -645,7 +570,7 @@ def _image(path, non_color):
     img = _img_cache.get(key)
     if img is not None:
         try:
-            img.name  # noqa: B018  (still valid?)
+            img.name  # noqa: B018
             return img
         except ReferenceError:
             pass
@@ -664,14 +589,10 @@ def _image(path, non_color):
     return img
 
 
-# --------------------------------------------------------------------------
-# Materials
-# --------------------------------------------------------------------------
 _light_cache = {}
 
 
 def _light_albedo(img):
-    """True for a near-uniform white / light grey colour map (a texture meant to be tinted)."""
     if img is None:
         return False
     key = img.get("apx_key") or img.name
@@ -702,8 +623,6 @@ def _light_albedo(img):
 
 
 def _sock(sockets, identifier):
-    """The Mix node has several sockets named "A"/"B"/"Result" (float, vector, color):
-    pick by identifier, otherwise the link goes to a disabled socket and is ignored."""
     for sk in sockets:
         if sk.identifier == identifier:
             return sk
@@ -722,7 +641,7 @@ def _mix_rgba(nt, loc, blend):
 def _set_render_method(mat, method):
     if hasattr(mat, "surface_render_method"):
         try:
-            mat.surface_render_method = method     # 'DITHERED' / 'BLENDED' (EEVEE 4.2+)
+            mat.surface_render_method = method
         except TypeError:
             pass
     if hasattr(mat, "blend_method"):
@@ -742,8 +661,6 @@ def _reset_tree(mat):
 
 
 def make_additive(mat, strength=1.0):
-    """Turn a material into an additive light effect (transparent + emission), the way light
-    shafts / atmosphere volumes are drawn in game. Works in EEVEE and Cycles."""
     if mat is None or mat.get("r5_additive"):
         return
     mat.use_nodes = True
@@ -775,7 +692,6 @@ def make_additive(mat, strength=1.0):
 
 
 def image_alpha_used(img):
-    """True when the alpha channel of an image is a real mask (cut-out cards of clouds / cars), not a constant."""
     if img is None or img.channels < 4 or not img.size[0] or not img.size[1]:
         return False
     if "r5_alpha_used" in img:
@@ -793,11 +709,6 @@ def image_alpha_used(img):
 
 
 def make_unlit(mat, drop_tint=False, vc_alpha=False):
-    """Sky dome materials (sky, stars, far ground, cloud and traffic cards of the 3D skybox): drawn without lighting
-    in game. The base colour becomes an emission, so the sky shows its own colours, whatever the lights.
-    The transparency is soft: albedo alpha (cards whose mask is only there: E-District's moving clouds were opaque
-    black panels), opacity texture (hard cut-outs made soft) and, with vc_alpha, the vertex alpha that fades the
-    cards out at their borders. drop_tint: the vertex colour is not a tint here (near black on those cards)."""
     if mat is None or not mat.use_nodes or mat.get("r5_unlit"):
         return False
     nt = mat.node_tree
@@ -831,7 +742,7 @@ def make_unlit(mat, drop_tint=False, vc_alpha=False):
     if alpha.links:
         a_src = alpha.links[0].from_socket
         if a_src.node.type == "MATH" and a_src.node.operation == "GREATER_THAN" and a_src.node.inputs[0].links:
-            a_src = a_src.node.inputs[0].links[0].from_socket       # hard cut-out made soft
+            a_src = a_src.node.inputs[0].links[0].from_socket
         terms.append(a_src)
     if alb is not None and image_alpha_used(alb.image) and alb.outputs["Alpha"] not in terms:
         terms.append(alb.outputs["Alpha"])
@@ -855,27 +766,98 @@ def make_unlit(mat, drop_tint=False, vc_alpha=False):
         L.new(tr.outputs[0], mix.inputs[1])
         L.new(em.outputs[0], mix.inputs[2])
         shader = mix.outputs[0]
-        # blended, not dithered: the many stacked cloud layers stay smooth in EEVEE (dithering left them grainy).
-        # They are drawn behind everything, far away: the order inside the dome does not show.
         _set_render_method(mat, "BLENDED")
         if hasattr(mat, "use_transparency_overlap"):
             mat.use_transparency_overlap = True
     L.new(shader, out.inputs["Surface"])
-    mat.use_backface_culling = False           # seen from inside
+    mat.use_backface_culling = False
+    if vc_alpha:
+        clear = bpy.data.images.get("R5_Clear")
+        if clear is None:
+            clear = bpy.data.images.new("R5_Clear", 1, 1, alpha=True)
+            clear.generated_color = (0.0, 0.0, 0.0, 0.0)
+        t = N.new("ShaderNodeTexImage"); t.name = "R5_Solid"; t.label = "Solid view: transparent card"
+        t.image = clear; t.location = (em.location.x - 400, em.location.y - 300)
+        N.active = t
     mat["r5_unlit"] = True
     return True
 
 
+SKY_FOG_ATTR = "r5_sky_fog"
+
+
+def add_sky_fog(mat, color, start, half):
+    if mat is None or not mat.use_nodes or mat.node_tree is None:
+        return False
+    nt = mat.node_tree
+    N, L = nt.nodes, nt.links
+    if N.get("R5_SkyFog_Mix") is None:
+        outs = [n for n in N if n.type == "OUTPUT_MATERIAL"]
+        out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+        if out is None or not out.inputs["Surface"].links:
+            return False
+        src = out.inputs["Surface"].links[0].from_socket
+        x, y = out.location.x, out.location.y - 500
+        a_sock, a_val = None, 1.0
+        um = N.get("R5_Unlit_Alpha")
+        if um is not None and um.inputs[0].links:
+            a_sock = um.inputs[0].links[0].from_socket
+        else:
+            bsdf = next((n for n in N if n.type == "BSDF_PRINCIPLED"), None)
+            if bsdf is not None:
+                al = bsdf.inputs["Alpha"]
+                if al.links:
+                    a_sock = al.links[0].from_socket
+                else:
+                    a_val = float(al.default_value)
+
+        def op(o, a, b, loc):
+            m = N.new("ShaderNodeMath"); m.operation = o; m.location = loc
+            for i, v in enumerate((a, b)):
+                if isinstance(v, (int, float)):
+                    m.inputs[i].default_value = v
+                else:
+                    L.new(v, m.inputs[i])
+            return m.outputs[0]
+
+        def val(name, loc):
+            v = N.new("ShaderNodeValue"); v.name = v.label = name; v.location = loc
+            return v.outputs[0]
+        attr = N.new("ShaderNodeAttribute"); attr.name = "R5_SkyFog_Amount"; attr.location = (x - 1000, y)
+        attr.attribute_type = "INSTANCER"; attr.attribute_name = SKY_FOG_ATTR
+        cam = N.new("ShaderNodeCameraData"); cam.location = (x - 1400, y - 200)
+        d = op("SUBTRACT", cam.outputs["View Distance"], val("R5_SkyFog_Start", (x - 1400, y - 450)),
+               (x - 1200, y - 250))
+        t = op("DIVIDE", op("MAXIMUM", d, 0.0, (x - 1000, y - 250)), val("R5_SkyFog_Half", (x - 1200, y - 450)),
+               (x - 800, y - 250))
+        k = op("SUBTRACT", 1.0, op("POWER", 0.5, t, (x - 600, y - 250)), (x - 400, y - 250))
+        f = op("MULTIPLY", attr.outputs["Fac"], k, (x - 200, y - 100))
+        em = N.new("ShaderNodeEmission"); em.name = "R5_SkyFog_Color"; em.location = (x - 400, y + 150)
+        fog = em.outputs[0]
+        if a_sock is not None or a_val < 1.0:
+            tr = N.new("ShaderNodeBsdfTransparent"); tr.location = (x - 400, y + 300)
+            ma = N.new("ShaderNodeMixShader"); ma.location = (x - 200, y + 200)
+            if a_sock is not None:
+                L.new(a_sock, ma.inputs[0])
+            else:
+                ma.inputs[0].default_value = a_val
+            L.new(tr.outputs[0], ma.inputs[1]); L.new(fog, ma.inputs[2])
+            fog = ma.outputs[0]
+        mix = N.new("ShaderNodeMixShader"); mix.name = "R5_SkyFog_Mix"; mix.location = (x, y)
+        L.new(f, mix.inputs[0]); L.new(src, mix.inputs[1]); L.new(fog, mix.inputs[2])
+        L.new(mix.outputs[0], out.inputs["Surface"])
+    N["R5_SkyFog_Color"].inputs["Color"].default_value = tuple(color[:3]) + (1.0,)
+    N["R5_SkyFog_Start"].outputs[0].default_value = max(0.0, float(start))
+    N["R5_SkyFog_Half"].outputs[0].default_value = max(1.0, float(half))
+    mat["r5_sky_fog"] = True
+    return True
+
+
 def is_vfx_model(key):
-    """Effect shells drawn by a VFX shader in game (vfx_moon_mu1_z07_dome: the energy dome of Broken Moon,
-    a/b/c_olympus_energy_dome_03: the energy dome of Olympus)."""
     low = key.lower()
     return low.startswith("vfx_") or "energy_dome" in low
 
 
-# Materials drawn by an energy shader in game: the storm of the Olympus energy dome, electric rings, zipline
-# magnets, hover pads... Their albedo is a flat grey; the electric pattern is a grey-scale texture in an
-# unnamed slot.
 _ENERGY_RE = re.compile(r"storm|(^|_)energy(_|$)(?!tower)|electric_mat|plasma|force_?field")
 
 
@@ -883,9 +865,6 @@ def is_energy_material(name):
     return _ENERGY_RE.search(name.lower()) is not None
 
 
-# Additive light effects: holograms (E-District statues, lotus, star drips, mall holograms), the beams and the
-# energy of the jump launchers and zipline magnets. In game: a white emissive texture tinted by the vertex colour,
-# faded by the vertex alpha / opacity texture, added on top of the scene.
 _GLOW_RE = re.compile(r"hologram|(^|_)holo(_|$)|holo_(cast|fill|glow|scan)|projection|neon_?glow|(^|_)glow(_|$)|"
                       r"magnet_(beam|energy|glow)|(hover|siphon|magnet)_energy|gravity_cannon|electric_mat")
 _NOT_GLOW_RE = re.compile(r"projector|_frame|_stand|monitor_arm|_base_metal")
@@ -897,8 +876,6 @@ def is_glow_material(name):
 
 
 def _build_glow(mat, nt, cast, roles):
-    """Hologram / energy glow: transparent + emission (emissive x vertex colour), strength from the opacity
-    texture (or the emissive brightness) x vertex alpha. Returns False when no texture could be loaded."""
     em_role = "emissive" if "emissive" in roles else "albedo"
     img = _image(cast.texture_path(roles[em_role]), False)
     if img is None:
@@ -930,8 +907,6 @@ def _build_glow(mat, nt, cast, roles):
     s.inputs[1].default_value = 3.0
     L.new(a.outputs[0], s.inputs[0])
     strength = s.outputs[0]
-    # emissiveMultiply: the moving pattern (clouds, noise) inside the hologram; uvDistortion: its wobble.
-    # Both scroll with the animated shaders (motion.py moves every texture of the material).
     mul_img = _image(cast.texture_path(roles["emissivemul"]), True) if "emissivemul" in roles else None
     dist_img = _image(cast.texture_path(roles["uvdistortion"]), True) if "uvdistortion" in roles else None
     if mul_img is not None:
@@ -968,14 +943,11 @@ def _build_glow(mat, nt, cast, roles):
         mat.use_transparent_shadow = True
     mat.diffuse_color = (0.5, 0.8, 1.0, 0.3)
     mat["r5_glow"] = True
-    mat["r5_vctint"] = True          # build_mesh gives the meshes the "Col" attribute (white when they have none)
+    mat["r5_vctint"] = True
     return True
 
 
 def make_vfx(mat):
-    """See-through, faintly glowing surface for the materials of the vfx_* models: a mix of transparent and
-    emission, weighted by the opacity texture (otherwise a low constant). The game tints them with shader
-    constants that are not in the exports: the textures are grey-scale, so the glow is a light blue."""
     if mat is None or not mat.use_nodes or mat.get("r5_vfx"):
         return
     nt = mat.node_tree
@@ -993,8 +965,6 @@ def make_vfx(mat):
     _sock(tint.inputs, "A_Color").default_value = (1.0, 1.0, 1.0, 1.0)
     pat = imgs.get("pattern")
     if pat is not None:
-        # Energy (storm of the Olympus dome...): the grey-scale electric pattern gives both the glow and the
-        # opacity: bright veins on an almost clear surface
         t = N.new("ShaderNodeTexImage"); t.image = pat; t.label = "pattern"; t.location = (-300, -80)
         boost = N.new("ShaderNodeMath"); boost.operation = "MULTIPLY_ADD"; boost.location = (-50, 80)
         boost.inputs[1].default_value = 0.85
@@ -1044,7 +1014,6 @@ UP_ATTR = "r5_up"
 
 
 def _upward(nt, loc, lo=0.7, hi=0.95):
-    """0..1: how much the surface looks up in the world (instances included)."""
     N, L = nt.nodes, nt.links
     x, y = loc
     geo = N.new("ShaderNodeNewGeometry"); geo.location = (x - 360, y)
@@ -1059,8 +1028,6 @@ def _upward(nt, loc, lo=0.7, hi=0.95):
 
 
 def _layer_weight(nt, alpha, loc):
-    """Weight of layer 2: the vertex alpha, or, on meshes flagged UP_ATTR (props without vertex colours), the
-    faces looking up (moss on top of the rocks instead of moss-covered rocks)."""
     N, L = nt.nodes, nt.links
     x, y = loc
     flag = N.new("ShaderNodeAttribute"); flag.attribute_name = UP_ATTR; flag.location = (x - 200, y + 200)
@@ -1071,9 +1038,6 @@ def _layer_weight(nt, alpha, loc):
     return _sock(mix.outputs, "Result_Float")
 
 
-# Shader constants of the materials (tints, scroll speeds), when the export has them: <map>_materials.json
-# written by r5mex next to the .mprt / .cast. {material name (lower case): {"emissive_tint": [r, g, b],
-# "albedo_tint": [r, g, b], "emissive_strength": f, "opacity": f, "uv_scroll": [u, v] per second, ...}}
 MATERIAL_PARAMS = {}
 
 
@@ -1095,7 +1059,6 @@ def _vec3(v):
 
 
 def _tint_socket(nt, sock, rgb, loc):
-    """Multiply what feeds a colour input by rgb."""
     if sock.is_linked:
         m = _mix_rgba(nt, loc, "MULTIPLY")
         _sock(m.inputs, "Factor_Float").default_value = 1.0
@@ -1118,7 +1081,6 @@ def _scale_socket(nt, sock, f, loc):
 
 
 def apply_material_params(mat):
-    """Tints / emission / scroll speed from MATERIAL_PARAMS (the game's shader constants), once per material."""
     if mat is None or mat.get("r5_params") or not MATERIAL_PARAMS:
         return
     p = MATERIAL_PARAMS.get(mat.name.lower())
@@ -1171,7 +1133,7 @@ def _get_material(cast, h, settings):
     if mat is None:
         mat = bpy.data.materials.new(name)
     elif mat.use_nodes and mat.node_tree:
-        _reset_tree(mat)      # material from an older add-on version: rebuilt in place
+        _reset_tree(mat)
         for k in ("r5_additive", "r5_vfx", "r5_energy", "r5_anim", "r5_lodfade", "r5_glow", "r5_vctint", "r5_water", "r5_name_color",
                   "r5_flow", "r5_screen", "r5_sign_atlas", "r5_sign_aspect", "r5_scroll"):
             if k in mat:
@@ -1196,7 +1158,6 @@ def _get_material(cast, h, settings):
     _fill_from_library(cast, cm, name)
     if is_ice_material(name) and _build_ice(mat, nt, bsdf, cast, cm, settings):
         return mat
-    # Role of each texture: file names first, then the (positional) slot names
     roles, unnamed = texture_roles(cast, cm, name)
     if is_energy_material(name) and group is None:
         for _slot, h2 in unnamed:
@@ -1218,10 +1179,7 @@ def _get_material(cast, h, settings):
             return mat
     overlay = is_overlay(name)
     if overlay and "opacity" not in roles:
-        # Decals keep their opacity in a separate grey-scale texture (opacityMultiply). With hashed file
-        # names, look for it in the extra slots.
         for slot, h2 in unnamed:
-            # Legion+ positional names, or r5mex's unnamed "slot<n>"
             if slot.lower() in ("emissive", "ao", "cavity") or re.fullmatch(r"slot\d+", slot.lower()):
                 img = _image(cast.texture_path(h2), True)
                 if img is not None and _mask_like(img):
@@ -1243,36 +1201,25 @@ def _get_material(cast, h, settings):
 
     alb, alb_path = tex("albedo", False)
     if alb is not None:
-        nt.nodes.active = alb       # Solid > Texture shading shows the active image node
+        nt.nodes.active = alb
     elif "albedo" in roles:
-        mat["apx_cast"] = 0         # texture unreadable right now (drive?): rebuilt on the next import
+        mat["apx_cast"] = 0
     elif not overlay and group is None and not is_glass_like(name):
-        # no albedo anywhere (not in the export, not in the other exports): a colour from the name, not white
         col = name_color(name)
         bsdf.inputs["Base Color"].default_value = (*col, 1.0)
         mat.diffuse_color = (*col, 1.0)
         mat["r5_name_color"] = True
-    # Blend materials (walls, ground): the last exported slot is not always the specular of layer 1
-    # (bright masks -> white chrome); they are never metals anyway.
     blend = "albedo2" in roles or is_blend_material(name)
-    # Vertex colour tint: the game multiplies the albedo by the model's vertex colour. It is how one grey
-    # material gives a blue container, a red crate or a yellow pipe (slums_plastic_container_01,
-    # crate_plastic_medium_01, imc_painted_metal_01...), not only the "_vc" materials. Meshes without vertex
-    # colours get a white attribute (no change). Blend materials use them as a blend mask: not tinted.
-    # Foliage keeps wind / ambient-occlusion data in its vertex colours: not tinted either.
     vctint = is_vctint(name) or (alb is not None and not blend and group not in ("fx", "particle", "tool", "trigger")
                                  and not _FOLIAGE_RE.search(name.lower()))
     mat["r5_vctint"] = bool(vctint)
-    # Two layers: the vertex ALPHA is the weight of layer 2 (measured on World's Edge: where two blend
-    # materials meet, alpha is 0 when they share layer 1 and 255 when they share layer 2). Without it the
-    # ground showed hard borders between meshes.
     alb2 = tex("albedo2", False)[0] if blend and alb is not None and not overlay else None
     water = is_water_material(name) and group is None and alb is not None
     w1 = w2 = False
     if water:
         w1, w2 = _water_layers(name) if alb2 is not None else (True, False)
         if alb2 is not None and w1 and w2:
-            alb2 = None             # "<water>_<water foam>_bm": the game draws the foam by depth, not vertex alpha
+            alb2 = None
         vctint = False
         mat["r5_vctint"] = False
         mat["r5_water"] = True
@@ -1299,8 +1246,6 @@ def _get_material(cast, h, settings):
     spec = None if blend or water else tex("specular", False)[0]
 
     def water_col(node, loc):
-        """Water layer colour: the deep-water tint for a placeholder albedo, else the texture darkened to the
-        brightness of water (pale textures are tinted by the game's water shader)."""
         img = node.image
         if max(img.size) <= 16:
             rgb = nt.nodes.new("ShaderNodeRGB"); rgb.location = loc
@@ -1326,8 +1271,6 @@ def _get_material(cast, h, settings):
         links.new(col_attr.outputs["Color"], _sock(mul.inputs, "B_Color"))
         base_out = _sock(mul.outputs, "Result_Color")
     if base_out is not None and spec and settings.cast_spec_to_metal:
-        # Specular/gloss -> metal/roughness. Only a very bright specular (F0 > ~0.45) is a real metal;
-        # below that the surface stays dielectric, otherwise rocks/concrete get iridescent reflections.
         bw = nt.nodes.new("ShaderNodeRGBToBW"); bw.location = (x + 300, y + 150)
         links.new(spec.outputs["Color"], bw.inputs[0])
         mr = nt.nodes.new("ShaderNodeMapRange"); mr.location = (x + 460, y + 150)
@@ -1335,7 +1278,6 @@ def _get_material(cast, h, settings):
         mr.inputs["From Max"].default_value = 0.75
         links.new(bw.outputs[0], mr.inputs["Value"])
         if "Specular IOR Level" in bsdf.inputs:
-            # Dielectric F0: 0.04 -> level 0.5 (Principled default)
             lv = nt.nodes.new("ShaderNodeMapRange"); lv.location = (x + 460, y - 50)
             lv.inputs["From Min"].default_value = 0.0
             lv.inputs["From Max"].default_value = 0.08
@@ -1350,12 +1292,10 @@ def _get_material(cast, h, settings):
     elif base_out is not None:
         links.new(base_out, bsdf.inputs["Base Color"])
 
-    # Transparency
     mode = settings.cast_alpha_mode
     op, _ = tex("opacity", True)
     if alb and mode != "NEVER":
         if overlay:
-            # Overlay: albedo alpha x opacity texture x vertex color alpha, smooth blending
             def mul(a, b, dy):
                 m = nt.nodes.new("ShaderNodeMath"); m.operation = "MULTIPLY"; m.location = (x + 300, y + dy)
                 links.new(a, m.inputs[0]); links.new(b, m.inputs[1])
@@ -1369,14 +1309,11 @@ def _get_material(cast, h, settings):
             _set_render_method(mat, "BLENDED")
             mat.use_backface_culling = True
             if hasattr(mat, "use_transparency_overlap"):
-                mat.use_transparency_overlap = False    # depth-sorted: no see-through on overlapping layers
+                mat.use_transparency_overlap = False
             if op is not None:
-                # Solid mode cannot apply the separate opacity mask: the decal would be an opaque patch
-                # (white grime squares on buildings). Show it as a fully transparent viewport colour instead.
                 nt.nodes.active = bsdf
                 mat.diffuse_color = (0.5, 0.5, 0.5, 0.0)
         elif (mode == "ALWAYS" or _CUTOUT_RE.search(name.lower())) and _png_has_alpha(alb_path):
-            # Hard cutout (alpha clip): no noise / flickering in the viewport
             clip = nt.nodes.new("ShaderNodeMath"); clip.operation = "GREATER_THAN"; clip.location = (x + 300, y + 600)
             clip.inputs[1].default_value = 0.5
             links.new(alb.outputs["Alpha"], clip.inputs[0])
@@ -1406,8 +1343,6 @@ def _get_material(cast, h, settings):
         if rough:
             links.new(rough.outputs["Color"], bsdf.inputs["Roughness"])
     if water and w1 and (alb2 is None or w2):
-        # still water: a glossy surface (the gloss maps of the water shaders are flat and pale). Not a perfect
-        # mirror: at grazing angles it would reflect the bright sky / studio light as white water
         for lk in list(bsdf.inputs["Roughness"].links):
             links.remove(lk)
         bsdf.inputs["Roughness"].default_value = 0.1
@@ -1417,8 +1352,6 @@ def _get_material(cast, h, settings):
         key = "Emission Color" if "Emission Color" in bsdf.inputs else "Emission"
         e_out = em.outputs["Color"]
         if vctint and col_attr is not None:
-            # the vertex colour tints the glow too: lamps, neon tubes and signs use one white emissive texture
-            # coloured per vertex in game (otherwise every light of the map glows the same white)
             et = _mix_rgba(nt, (x + 300, y - 150), "MULTIPLY")
             _sock(et.inputs, "Factor_Float").default_value = 1.0
             links.new(e_out, _sock(et.inputs, "A_Color"))
@@ -1432,13 +1365,12 @@ def _get_material(cast, h, settings):
         links.new(op.outputs["Color"], bsdf.inputs["Alpha"])
         _set_render_method(mat, "DITHERED")
     if flow and mode != "NEVER" and col_attr is not None:
-        # moving water fades into the still water by its vertex alpha (soft, no hard seam)
         va = col_attr.outputs["Alpha"]
         old = bsdf.inputs["Alpha"].links
         if old:
             src = old[0].from_socket
             if src.node.type == "MATH" and src.node.operation == "GREATER_THAN" and src.node.inputs[0].links:
-                src = src.node.inputs[0].links[0].from_socket       # hard cut-out made soft
+                src = src.node.inputs[0].links[0].from_socket
             m = nt.nodes.new("ShaderNodeMath"); m.operation = "MULTIPLY"; m.location = (x + 450, y + 700)
             links.new(src, m.inputs[0]); links.new(va, m.inputs[1])
             va = m.outputs[0]
@@ -1452,16 +1384,10 @@ def _get_material(cast, h, settings):
     if group == "fx":
         make_additive(mat)
     elif group == "particle":
-        make_additive(mat, 0.6)     # shown on demand: a soft glowing mist instead of an opaque grey sheet
+        make_additive(mat, 0.6)
     return mat
 
 
-# --------------------------------------------------------------------------
-# Ice
-# --------------------------------------------------------------------------
-# "desertlands_ice_03_wld_dark_to_desertlands_snow_04_wld_bm" (ice spikes of Ground Zero, icicles...): the
-# albedo is a flat dark grey, the look of the ice comes from the game's ice shader. The material also holds
-# the ice colour (bluish cloudy texture, last slot), the ice normal map and a gloss mask: rebuilt as ice.
 _ICE_RE = re.compile(r"^(?:[a-z]+_)?ice_\d+")
 _ICE_COLOR = (0.66, 0.80, 0.90)
 
@@ -1480,7 +1406,6 @@ def _set_input(node, names, value):
 
 
 def _img_stats(img, size=32):
-    """(mean RGB, luminance std) of an image, on a small copy."""
     if img is None:
         return None
     small = None
@@ -1504,9 +1429,6 @@ def _img_stats(img, size=32):
 
 
 def _ice_detail(cast, cm, roles):
-    """The ice colour texture: among the spec texture and the unnamed extra textures of the ice shader, the
-    blue-ish one with the most detail (desertlands_ice_03_wld_bright...: blue ice with cracks, slot 8; the spec
-    texture is only a cloudy tint, which gave a flat colour)."""
     cands = [roles["specular"]] if roles.get("specular") else []
     cands += [h for s, h in cm.slots.items() if re.fullmatch(r"slot\d+", s.lower())]
     best, score = None, -1.0
@@ -1515,7 +1437,7 @@ def _ice_detail(cast, cm, roles):
         if st is None:
             continue
         mean, std = st
-        if mean[2] - mean[0] < 0.04 or mean.mean() > 0.75:      # not bluish, or a white snow map
+        if mean[2] - mean[0] < 0.04 or mean.mean() > 0.75:
             continue
         if std > score:
             best, score = h, std
@@ -1523,7 +1445,6 @@ def _ice_detail(cast, cm, roles):
 
 
 def _build_ice(mat, nt, bsdf, cast, cm, settings):
-    """Ice shader (+ its snow layer 2). Returns False when the textures are not the expected ones."""
     slots = list(cm.slots.items())
     alb2_h = normal2_h = None
     if any(role_from_filename(cast.texture_path(h2)) for _s, h2 in slots):
@@ -1532,7 +1453,6 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
         normal_h, gloss_h = roles.get("normal"), roles.get("gloss")
         alb2_h, normal2_h = roles.get("albedo2"), roles.get("normal2")
     elif len(slots) >= 7:
-        # two-layer layout [albedo, albedo2, normal, normal2, gloss, gloss2, ice colour]
         tint_h, normal_h, gloss_h = slots[6][1], slots[2][1], slots[4][1]
     else:
         return False
@@ -1542,7 +1462,6 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
     N, L = nt.nodes, nt.links
     x, y = -1100, 300
     tint = N.new("ShaderNodeTexImage"); tint.image = tint_img; tint.label = "albedo"; tint.location = (x, y)
-    # blue-grey ice texture (mean ~0.35/0.44/0.51) -> brighter, then pulled a little towards a light ice blue
     hsv = N.new("ShaderNodeHueSaturation"); hsv.location = (x + 300, y)
     hsv.inputs["Value"].default_value = 1.5
     L.new(tint.outputs["Color"], hsv.inputs["Color"])
@@ -1553,15 +1472,12 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
     color_out = _sock(mix.outputs, "Result_Color")
     nt.nodes.active = tint
 
-    # Layer 2 (snow) where the vertex alpha says so, like the other two-layer materials
     snow_img = _image(cast.texture_path(alb2_h), False) if alb2_h else None
     w = None
     if snow_img is not None:
         col = N.new("ShaderNodeVertexColor"); col.layer_name = "Col"; col.location = (x, y + 300)
         w = _layer_weight(nt, col.outputs["Alpha"], (x - 300, y + 300))
         if "zup" in mat.name.lower():
-            # "..._zup_bm": the snow only settles on faces looking up (the ice walls of the spikes stay ice,
-            # their vertex alpha alone is 255)
             wm = N.new("ShaderNodeMath"); wm.operation = "MULTIPLY"; wm.location = (x + 240, y + 450)
             L.new(w, wm.inputs[0]); L.new(_upward(nt, (x + 60, y + 900), 0.5, 0.85), wm.inputs[1])
             w = wm.outputs[0]
@@ -1579,8 +1495,8 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
     if gloss_img is not None:
         g = N.new("ShaderNodeTexImage"); g.image = gloss_img; g.label = "gloss"; g.location = (x, y - 300)
         mr = N.new("ShaderNodeMapRange"); mr.location = (x + 300, y - 300)
-        mr.inputs["To Min"].default_value = 0.35    # gloss 0 (cracks)
-        mr.inputs["To Max"].default_value = 0.04    # gloss 1 (smooth ice)
+        mr.inputs["To Min"].default_value = 0.35
+        mr.inputs["To Max"].default_value = 0.04
         L.new(g.outputs["Color"], mr.inputs["Value"])
         rough_out = mr.outputs["Result"]
     if w is not None:
@@ -1590,7 +1506,7 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
             L.new(rough_out, _sock(rm.inputs, "A_Float"))
         else:
             _sock(rm.inputs, "A_Float").default_value = 0.08
-        _sock(rm.inputs, "B_Float").default_value = 0.7       # snow
+        _sock(rm.inputs, "B_Float").default_value = 0.7
         rough_out = _sock(rm.outputs, "Result_Float")
     if rough_out is not None:
         L.new(rough_out, bsdf.inputs["Roughness"])
@@ -1625,11 +1541,9 @@ def _build_ice(mat, nt, bsdf, cast, cm, settings):
 
 
 def _normal_chain(nt, img_node, bsdf, flip_green, loc):
-    """Apex normal maps: RG channels only (BC5), B rebuilt, DirectX green optionally flipped."""
     N, L = nt.nodes, nt.links
     x, y = loc
     sep = N.new("ShaderNodeSeparateColor"); sep.location = (x, y)
-    # an image node, or a colour socket (two blended normal maps)
     L.new(img_node.outputs["Color"] if hasattr(img_node, "outputs") else img_node, sep.inputs[0])
     g = sep.outputs[1]
     if flip_green:
@@ -1666,11 +1580,7 @@ def _normal_chain(nt, img_node, bsdf, flip_green, loc):
     L.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
 
-# --------------------------------------------------------------------------
-# Mesh building
-# --------------------------------------------------------------------------
 def detect_flip(cast, sample=4000):
-    """Compare the vertex order with the stored normals to pick the face winding."""
     score, n = 0.0, 0
     for m in cast.meshes:
         if m.nrm is None:
@@ -1687,10 +1597,6 @@ def detect_flip(cast, sample=4000):
 
 
 def _alpha_inverted(pos, f, alpha):
-    """Terrain blends ("_b2t", "_bt" decals) store the TERRAIN weight in the vertex alpha: 255 on the open border
-    of the patch (only terrain), lower inside. Used as opacity they ended in hard-edged patches. True when the
-    border vertices are clearly more opaque than the inside ones (measured on World's Edge: border median 255,
-    inside ~150 for volcanic_road_tracks_b2t; normal decals have the opposite)."""
     if len(alpha) < 16 or len(f) < 4:
         return False
     key = np.round(pos.astype(np.float64) * 8).astype(np.int64)
@@ -1708,34 +1614,12 @@ def _alpha_inverted(pos, f, alpha):
     return b >= 200 and b >= i + 25
 
 
-# --------------------------------------------------------------------------
-# Screens and signs (lit pictures)
-# --------------------------------------------------------------------------
-# Their lit picture is in one of three textures, and the others are masks (measured on E-District S21, 51 screen
-# materials):
-# - emissiveMultiply: posters / shop sign atlases, the koi, the city hall and lotus screens (colourful pictures);
-# - emissive: the billboards of the towers (district_sign_billboard_1x4 / 2x2: the ads), the shop and neon signs
-#   (district_store_neon_signs_*, chickenbique, koala kola, ramen...: the sign lit), the scrolling signs. Their
-#   emissiveMultiply is a near-white scanline mask (white screens and signs when shown as the picture) or the
-#   shared 64x64 red / green / blue bar mask (red / green / blue blocks);
-# - albedo: district_screen_01 / tropics_screen_01 (EMERGENCY ALERT), whose two emissive textures are grey
-#   scanlines.
-# screen_picture() picks the most colourful texture that is not a mask; a grey pattern (LED dots, scanlines,
-# tiled very small in game) is never the picture.
-# district_sign_wantedposters_2x2_01, district_sign_posters_sqr_4x4_01, district_sign_retailShop_cmn_sqr_4x4_01,
-# district_market_fishbowl_koi_circle_screen_01: the picture (an atlas of 2x2 / 4x4 posters or shop signs, the koi
-# of the fishbowl dome) is the emissiveMultiply texture. The "emissive" texture is only a mask (red / green / blue
-# bars lighting the frame in turn, LED dots), the albedo a noise strip: shown as they were, the screens were RGB bars.
-# The poster screens address their cell with a second UV set the exports do not have (the UVs of the picture
-# collapse on the corner of the cell): build_mesh gives those faces a flat projection into the cell and flags them
-# (SIGN_CELL_ATTR), and every screen shows a random cell of the atlas, as the game picks one per screen.
 SIGN_CELL_ATTR = "r5_sign_cell"
 _SCREEN_RE = re.compile(r"screen|(^|_)signs?(_|$)|poster|billboard|display")
 _ATLAS_RE = re.compile(r"_(\d)x(\d)(?:_|$)")
 
 
 def screen_atlas(name, roles):
-    """(columns, rows) of a screen whose picture is its emissiveMultiply texture, or None."""
     low = name.lower()
     if "emissivemul" not in roles or not _SCREEN_RE.search(low) or is_glow_material(name):
         return None
@@ -1744,9 +1628,6 @@ def screen_atlas(name, roles):
 
 
 def _tex_class(img):
-    """What an emissive texture holds: {"mask": red / green / blue bars (LED frames, scan masks), "flat": near
-    white and even (a multiply mask), "sat": colour amount, "std": luminance variation, "dark": share of black
-    pixels}. Kept on the image (r5_cls)."""
     if img is None:
         return None
     try:
@@ -1790,13 +1671,11 @@ def _tex_class(img):
 
 
 def _channel_mask(img):
-    """True for an RGB channel mask (pure red / green / blue / black areas), not a picture."""
     c = _tex_class(img)
     return bool(c and c["mask"])
 
 
 def screen_picture(cast, roles):
-    """Role of the texture holding the lit picture of a screen / sign (see above), or None."""
     cls = {}
     for role in ("emissivemul", "emissive", "albedo"):
         if role in roles:
@@ -1845,7 +1724,6 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
     uv = N.new("ShaderNodeUVMap"); uv.uv_map = "UVMap"; uv.location = (x, y)
     vec = uv.outputs[0]
     if nx > 1 or ny > 1:
-        # a random cell per screen (from its position: the same at every LOD), on the flagged faces only
         cell = N.new("ShaderNodeAttribute"); cell.attribute_name = SIGN_CELL_ATTR; cell.location = (x, y - 200)
         info = N.new("ShaderNodeObjectInfo"); info.location = (x, y - 400)
         wn = N.new("ShaderNodeTexWhiteNoise"); wn.noise_dimensions = "3D"; wn.location = (x + 200, y - 400)
@@ -1868,7 +1746,6 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
     L.new(vec, pic.inputs["Vector"])
     col = pic.outputs["Color"]
     if cutout:
-        # neon tubes cut out of their panel (district_market_neon_sign_entryway_01_cutout): the albedo's alpha
         at = N.new("ShaderNodeTexImage"); at.image = _image(alb_path, False); at.label = "albedo alpha"
         at.location = (x + 1400, y + 300)
         L.new(uv.outputs[0], at.inputs["Vector"])
@@ -1876,7 +1753,6 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
         _set_render_method(mat, "DITHERED")
     mask_img = _image(cast.texture_path(roles["emissive"]), False) if "emissive" in roles else None
     if pic_role == "emissivemul" and mask_img is not None and _channel_mask(mask_img) and (nx > 1 or ny > 1):
-        # the frame of the poster screens: its LED bars (mask) in the colour of the posters, the picture inside
         mt = N.new("ShaderNodeTexImage"); mt.image = mask_img; mt.label = "emissive"; mt.location = (x + 1400, y - 300)
         L.new(uv.outputs[0], mt.inputs["Vector"])
         sep = N.new("ShaderNodeSeparateColor"); sep.location = (x + 1650, y - 300)
@@ -1890,9 +1766,7 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
         tint.outputs[0].default_value = (*[float(v) for v in mean], 1.0)
         frame = N.new("ShaderNodeVectorMath"); frame.operation = "SCALE"; frame.location = (x + 2100, y - 400)
         L.new(tint.outputs[0], frame.inputs[0])
-        L.new(op("MULTIPLY", mx, 0.3, (x + 2000, y - 200)), frame.inputs["Scale"])     # dim LEDs, not a light
-        # faces without a cell of their own: the frame when the mesh has poster faces (R5_Screen_Frame = 1,
-        # set by build_mesh), else the picture (shop signs address their cell with their own UVs)
+        L.new(op("MULTIPLY", mx, 0.3, (x + 2000, y - 200)), frame.inputs["Scale"])
         frame_on = N.new("ShaderNodeValue"); frame_on.name = frame_on.label = "R5_Screen_Frame"
         frame_on.location = (x + 1800, y - 650)
         cell = next(n for n in N if n.type == "ATTRIBUTE" and n.attribute_name == SIGN_CELL_ATTR)
@@ -1910,7 +1784,6 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
     bsdf.inputs["Roughness"].default_value = 0.25
     mat["r5_screen"] = True
     if nx == 1 and ny == 1 and img.size[1] and img.size[0] >= 4 * img.size[1]:
-        # a long strip wrapped around (the koi of the fishbowl ring): it runs round when the shaders play
         mat["r5_scroll"] = [0.02, 0.0]
     if nx > 1 or ny > 1:
         mat["r5_sign_atlas"] = [nx, ny]
@@ -1919,9 +1792,6 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
 
 
 def _sign_cells(pos, tris, luv, fmat, atlas_slots):
-    """Faces of an atlas screen whose UVs collapse on one point (the corner of a cell): flat UVs filling that
-    cell (cut to keep its proportions, readable from the front), and a per-corner flag (1) for the material.
-    Modifies luv in place; returns the flag array or None."""
     uvt = luv.reshape(-1, 3, 2)
     ptp = uvt.max(1) - uvt.min(1)
     p = pos[tris]
@@ -1975,7 +1845,6 @@ def _sign_cells(pos, tris, luv, fmat, atlas_slots):
 
 
 def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
-    """Merge `meshes` (CastMesh) into one Blender mesh. xf: 3x3 matrix (scale + rotation)."""
     pos_l, nrm_l, uv_l, col_l, tri_l, mat_l, up_l = [], [], [], [], [], [], []
     slots, slot_of = [], {}
     need_col = need_up = False
@@ -1996,29 +1865,23 @@ def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
             mat = mat_cache.get(m.mat)
             if mat is None:
                 mat = mat_cache[m.mat] = get_material(cast, m.mat, settings)
-            # the material decides whether it reads the vertex colours (tint / decal alpha): then every
-            # mesh using it needs the attribute, white when the mesh has none (a missing attribute is black)
             if is_overlay(mname) or is_vctint(mname) or (mat is not None and (mat.get("r5_vctint")
                                                                                or mat.get("r5_blend"))):
                 need_col = True
         has_n = m.nrm is not None and len(m.nrm) == nv
         pos = m.pos
         if off > 0 and has_n and is_overlay(mname):
-            # Push the overlay above the surface -> no z-fighting
             k = 1.0 + (m.mat % 4) * 0.25
             pos = pos.astype(np.float64) + m.nrm.astype(np.float64) * (off * k)
         pos_l.append(pos)
         nrm_l.append(m.nrm[f.ravel()] if has_n else np.zeros((f.size, 3), np.float32))
         uv_l.append(m.uv[f.ravel()] if m.uv is not None and len(m.uv) == nv else
                     np.zeros((f.size, 2), np.float32))
-        # blend material: the alpha is the layer weight, 0 (layer 1 only) is a real value
         blend_m = bool(mat_cache.get(m.mat) is not None and mat_cache[m.mat].get("r5_blend"))
         if m.vc is not None:
             vc = m.vc.view(np.uint8).reshape(-1, 4)
             fix_a = not blend_m and vc[:, 3].max() == 0
             if fix_a or vc[:, :3].max() < 10:
-                # Unused data for this mesh (alpha all 0 / black RGB): otherwise the decal becomes
-                # invisible or the tint black in Rendered mode
                 vc = vc.copy()
                 if fix_a:
                     vc[:, 3] = 255
@@ -2028,9 +1891,6 @@ def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
                 vc = vc.copy()
                 vc[:, 3] = 255 - vc[:, 3]
             if blend_m and vc[:, 3].min() == 255:
-                # Prop without vertex colours (the exporter writes white): the layer weight would be 1 everywhere,
-                # i.e. moss-covered rocks (icelandic_rock_cluster_01_moss_01_wld_bm). Flagged: the material puts
-                # layer 2 (moss, snow...) on the faces looking up in the world instead.
                 up_l.append(np.ones(f.size, np.float32))
                 need_up = True
             else:
@@ -2065,9 +1925,8 @@ def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
     lup = np.concatenate(up_l) if need_up else None
     fmat = np.concatenate(mat_l)
 
-    # Weld vertices (map exports are not indexed)
     if settings.cast_weld > 0:
-        unit = max(abs(float(np.linalg.det(xf))) ** (1.0 / 3.0), 1e-9)     # scale of xf (also when rotated)
+        unit = max(abs(float(np.linalg.det(xf))) ** (1.0 / 3.0), 1e-9)
         key = np.round(pos / (settings.cast_weld * unit)).astype(np.int64)
         _u, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
         pos = pos[first]
@@ -2130,7 +1989,6 @@ def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
 
 
 def _split_by_group(cast, meshes):
-    """{group|None: [meshes]} based on the material name."""
     out = {}
     for m in meshes:
         out.setdefault(material_group(cast.mat_name(m.mat)), []).append(m)
@@ -2141,15 +1999,12 @@ _LOD_NAME_RE = re.compile(r"lod[_\-]?(\d+)", re.IGNORECASE)
 
 
 def import_model_cast(path, settings, name=None):
-    """Import a model (prop). Returns objects named "<name>_LOD<i>[_<group>]",
-    in game units (the library applies the scale afterwards)."""
     cast = CastFile(path)
     flip = detect_flip(cast)
     stem = name or os.path.splitext(os.path.basename(path))[0]
     stem = re.sub(r"[_\-\. ]?lod[_\-]?\d+$", "", stem, flags=re.IGNORECASE)
     file_lod = _LOD_NAME_RE.search(os.path.splitext(os.path.basename(path))[0][-8:])
 
-    # One modl node per LOD (RSX); otherwise everything belongs to the file's LOD
     by_lod = {}
     for m in cast.meshes:
         lod = None
@@ -2182,10 +2037,6 @@ _BRUSH_MESH_RE = re.compile(r"^model(\d+)_")
 
 
 def place_brush_models(cast, brush_origins):
-    """BSP brush models (meshes "model<N>_<material>": breakable glass, func_brush signs, fog volumes, triggers)
-    are exported around the origin; the entity with "model" "*N" gives their position. Their vertices keep
-    the world orientation (measured: the panes of breachable_glass already face their yaw), so they are only
-    moved. Returns (moved, without entity)."""
     moved, orphan = 0, 0
     for m in cast.meshes:
         g = _BRUSH_MESH_RE.match(m.name)
@@ -2201,8 +2052,6 @@ def place_brush_models(cast, brush_origins):
 
 
 def world_z_samples(cast, xf, brush_origins=None):
-    """Heights of the visible map geometry vertices (Blender units, before the offset): tool / trigger / fx /
-    dev faces and brush models without an entity are left out."""
     out = []
     for m in cast.meshes:
         if material_group(cast.mat_name(m.mat)):
@@ -2215,8 +2064,6 @@ def world_z_samples(cast, xf, brush_origins=None):
 
 
 def crop_meshes(cast, area):
-    """Keep only the geometry inside a vertical cylinder: area = (x, y, radius), game units. A triangle is kept
-    when one of its vertices is inside, so the edge of the area is not cut through the triangles."""
     cx, cy, r = area
     r2 = float(r) * float(r)
     keep = []
@@ -2250,19 +2097,10 @@ def crop_meshes(cast, area):
 
 def import_world_cast(path, settings, collection, xf, offset, report=print, cast=None, brush_origins=None,
                       separate=None, area=None):
-    """Import a map's geometry, optionally split into square tiles.
-
-    xf: 3x3 (game units -> Blender), offset: shift in meters removed after the transform.
-    Trigger / tool / dev faces go to separate sub-collections.
-    cast: an already read CastFile of `path` (optional). brush_origins: {N: origin} of the brush entities.
-    separate: brush models N that get their own object (moved by a rotator, see motion.py), tagged
-    "apx_rotor_brush".
-    area: (x, y, radius) in game units: only the geometry of that area is imported (see crop_meshes).
-    """
     if cast is None:
         cast = CastFile(path)
         place_brush_models(cast, brush_origins)
-    flip = detect_flip(cast)          # (on the whole map: a small area may hold too few faces to tell)
+    flip = detect_flip(cast)
     if area is not None:
         crop_meshes(cast, area)
     split = settings.world_split

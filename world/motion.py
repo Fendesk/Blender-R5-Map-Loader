@@ -1,29 +1,3 @@
-"""Movers / Shaders: things that move in game, switched on after the map is loaded (they cost time on every
-frame), and the material side of the smooth LOD transitions.
-
-Movers (Geometry Nodes instancing). Static props never move in game: what turns is driven by the entities.
-  - Rotators: script_mover_lightweight / script_rotator entities (axis, speed in degrees per second) and what
-    they move: their linked brush models, linked props, and the props placed on those (the koi sign of E-District,
-    the four big fans of Fan Town). Every part of a rotator turns around the SAME pivot and axis.
-  - Rotors found by name (fan blades, turbine blades, engine / teleporter rings): the axis is the model's
-    rotational symmetry axis (measured on the mesh, not guessed); models without one do not turn.
-  - Groups found by name (the rotating building of the Olympus farms): one pivot for the whole group.
-  - Tridents hover.
-Every spinning part uses the same phase, so the parts of one machine stay aligned. Per-prop motion is written as
-point attributes of the instancers (r5_mv_*), read by the "APX_Mover" modifier placed after the instancer:
-Blender re-evaluates only these objects when the frame changes.
-
-Animated shaders: water, lava, screens / holograms, energy (Olympus storm dome, electric rings), smoke / fire /
-clouds scroll their textures, screens flicker, foliage and cloth (banners, flags) sway in the wind (vertex
-displacement). One shader group, "R5_AnimClock", holds the clock: its values are drivers (frame / fps x speeds),
-so changing a speed never recompiles the shaders. Enabling adds a few nodes (tagged "R5ANIM") to the materials,
-disabling removes them.
-
-LOD transitions: the material mask "R5_LODFade" reads the "r5_fade" instance attribute written by the
-instancer (gn_instancer "Fade Width"): a prop inside a cross-fade band is drawn in both LODs, each on its share
-of a fixed noise pattern, so it changes LOD smoothly over several frames instead of popping.
-"""
-
 import json
 import math
 import re
@@ -35,29 +9,22 @@ from mathutils import Euler, Matrix, Vector
 from ..instancing import gn_instancer
 from ..importer import library
 
-# ==========================================================================
-# Movers
-# ==========================================================================
 MOVER_GROUP = "APX_Mover"
 MOVER_MOD = "APX_Mover"
 MESH_GROUP = "APX_MoverMesh"
 MOVER_VERSION = 2
 ATTRS = (("r5_mv_axis", "FLOAT_VECTOR"), ("r5_mv_pivot", "FLOAT_VECTOR"), ("r5_mv_rate", "FLOAT"),
          ("r5_mv_bob", "FLOAT"), ("r5_mv_amp", "FLOAT"), ("r5_mv_phase", "FLOAT"))
-MEMBER_TOL = 1.8           # m: a prop this close to a rotator part (brush origin, linked prop) turns with it
+MEMBER_TOL = 1.8
 
-# rotors found by name: (regex, revolutions per second). The axis comes from the mesh symmetry.
 SPIN_RULES = (
     (r"fan_blade|imc_fan_large_0\d$|smallfan|fan_ceiling\d*_large$|ac_unit.*_fan_\d+$", 0.8),
     (r"turbine_blade|windmill_blade|wind_turbine_(blade|rotor)|propeller|(^|_)rotor(_|$)", 0.2),
     (r"gravity_engine(_energy)?_ring$|teleporter_(inner|outer)_ring_(decals?_)?\d+(_decals)?$|energy_ring", 0.05),
 )
-# groups found by name: the parts within `radius` m of each other turn together around a vertical axis through
-# the group's base (or its centre): (regex, rev/s, radius, base regex)
 GROUP_RULES = (
     (r"farms_building_rotating_(base|blade|top|platform|ramps)", 0.02, 60.0, r"rotating_base"),
 )
-# hovering: (regex, cycles per second, metres)
 BOB_RULES = (
     (r"hovercraft|hover_?bike|(^|_)drone(_|$)", 0.35, 0.05),
 )
@@ -67,7 +34,6 @@ _BOB = [(re.compile(rx), f, a) for rx, f, a in BOB_RULES]
 
 
 def mover_rule(key):
-    """('spin', rate) / ('group', rate, radius, base_re) / ('bob', freq, amp) / None, from the model name."""
     low = key.lower()
     for rx, rate, rad, base in _GROUP:
         if rx.search(low):
@@ -82,9 +48,6 @@ def mover_rule(key):
 
 
 def rotor_axis(key):
-    """(axis, centre) of the model's rotational symmetry in model space, or None. Tested: 3 to 8-fold symmetry
-    around the X, Y and Z axes through the centre of the bounds; the best one must map the mesh onto itself
-    within 0.6% of its size. Cached on the model collection."""
     from mathutils.kdtree import KDTree
     c = bpy.data.collections.get(key)
     if c is not None and "apx_rotor" in c:
@@ -131,7 +94,6 @@ def rotor_axis(key):
 
 
 def _point_frames(o):
-    """Positions (N,3), rotation matrices (N,3,3) and scales (N) of an instancer's points (world space)."""
     me = o.data
     n = len(me.vertices)
     co = np.empty(n * 3, np.float32)
@@ -158,22 +120,16 @@ def _rotators(scene):
         return []
 
 
-# Names of the parts that never turn with a rotator, even standing at its pivot (Broken Moon's Terraformer: the
-# interior railings, curved walls and floor panels share the pivot of its fan)
 _STATIC_PART_RE = re.compile(r"wall|floor|railing|window|stair|door|pillar|column|support|foundation|ceiling|"
                              r"roof|bldg|building|pipe|conduit|decal|godray|cable|wire|ladder|_base(_|$)")
-# Moving parts found on the axis of a rotator, away from its pivot (the Terraformer fan is 18 m above it)
 _SPIN_PART_RE = re.compile(r"fan_?blade|blade|rotor|turbine|propeller|(^|_)fan(_|\d|$)|spinning|spinner")
-# ... but not the fixed parts of a fan named after it: its housing, grating, vent, frame (E-District's
-# district_fan_vent_01, the 33 m housing with the grating in front of district_fan_large_01, turned with it)
 _FAN_HOUSING_RE = re.compile(r"vent|grat|grill|grid|cage|hous|case|casing|frame|cover|guard|mount|bracket|wall|"
                              r"divider|exhaust|shroud|cap(_|$)|godray")
-AXIS_TOL = 1.0             # m from the rotation axis
-AXIS_REACH = 60.0          # m along the axis
+AXIS_TOL = 1.0
+AXIS_REACH = 60.0
 
 
 def _rotator_members(r):
-    """(free positions (N,3): pivot and brush origins, [(position, model key)] of the linked props)"""
     pos = np.array(r.get("members") or [], np.float64).reshape(-1, 3)
     models = r.get("member_models") or [None] * len(pos)
     free = np.array([p for p, m in zip(pos, models) if not m], np.float64).reshape(-1, 3)
@@ -182,16 +138,12 @@ def _rotator_members(r):
 
 
 def _plan(scene):
-    """{instancer object: {attribute: array}} for every prop that moves, and the rotator brush objects.
-    Map rotators move: the props they link to (same model, same place), the props standing at their pivot or
-    brush origins (except architecture: _STATIC_PART_RE), and the fans / blades on their axis when they link to no
-    prop (nearest rotator along the axis)."""
     rots = _rotators(scene)
     members = [(_rotator_members(r), r) for r in rots if r.get("members")]
     axis_rots = [r for (free, linked), r in members if not linked]
     objs = [o for o in gn_instancer.instancer_objects(scene) if not o.get("apx_sky") and len(o.data.vertices)]
     plans = {}
-    group_pts = {}           # group rule index -> [(object, point index, position, is_base)]
+    group_pts = {}
 
     def plan_of(o, n):
         p = plans.get(o)
@@ -217,7 +169,6 @@ def _plan(scene):
             p["r5_mv_pivot"][sel] = r["pivot"]
             p["r5_mv_rate"][sel] = r["rate"]
 
-        # 1) rotators of the map
         for (free, linked), r in members:
             sel = np.zeros(n, bool)
             for mp, mk in linked:
@@ -272,7 +223,6 @@ def _plan(scene):
             lst = group_pts.setdefault(gi, [])
             for i in np.nonzero(free)[0]:
                 lst.append((o, n, int(i), pos[i], is_base))
-    # groups: parts closer than the rule radius share one vertical axis
     for gi, lst in group_pts.items():
         _rx, rate, rad, _b = _GROUP[gi]
         P = np.array([t[3] for t in lst])
@@ -317,8 +267,6 @@ def _mover_group():
 
 
 def _build_mover(ng):
-    """Instances: rotate around r5_mv_axis through r5_mv_pivot (world) at r5_mv_rate rev/s, bob by r5_mv_amp m
-    at r5_mv_bob Hz. Speed: global multiplier."""
     sk = gn_instancer._sock
     sk(ng, "Geometry", "NodeSocketGeometry")
     sk(ng, "Geometry", "NodeSocketGeometry", "OUTPUT")
@@ -360,7 +308,6 @@ def _build_mover(ng):
     L.new(aa.outputs[0], rot.inputs["Rotation"])
     L.new(attr("r5_mv_pivot", "FLOAT_VECTOR", (-400, -150)), rot.inputs["Pivot Point"])
     rot.inputs["Local Space"].default_value = False
-    # hover
     bobf = attr("r5_mv_bob", "FLOAT", (-1200, -300))
     cyc = m("ADD", m("MULTIPLY", ts, bobf, (-800, -300)), attr("r5_mv_phase", "FLOAT", (-1000, -450)), (-650, -300))
     wave = m("SINE", m("MULTIPLY", cyc, 2 * math.pi, (-500, -300)), None, (-350, -300))
@@ -375,7 +322,6 @@ def _build_mover(ng):
 
 
 def _mesh_group():
-    """Rotator brush meshes: every vertex turned around the axis through the pivot (Vector Rotate)."""
     ng = bpy.data.node_groups.get(MESH_GROUP)
     if ng is not None:
         return ng
@@ -438,7 +384,6 @@ def _clear_attrs(me):
 
 
 def enable_movers(scene):
-    """Write the motion of every moving prop and add the mover modifiers. Returns (objects, moving props)."""
     s = scene.r5_settings
     plans = _plan(scene)
     ng = None
@@ -455,7 +400,6 @@ def enable_movers(scene):
         o.update_tag()
         n_obj += 1
         n_props += int(moving.sum())
-    # rotator brush meshes (when the export has them)
     rots = _rotators(scene)
     for o in scene.objects:
         nb = o.get("apx_rotor_brush")
@@ -509,19 +453,14 @@ def update_movers_speed(scene):
 
 
 def mover_candidates(scene):
-    """Rough count of the props that can move (for the panel): name rules + rotator parts."""
     n = len(_rotators(scene))
     for o in gn_instancer.instancer_objects(scene):
         if not o.get("apx_sky") and mover_rule(o["apx_gn"]):
             n += len(o.data.vertices)
     return n
 
-# ==========================================================================
-# Animated shaders
-# ==========================================================================
 CLOCK = "R5_AnimClock"
 TAG = "R5ANIM"
-# clock outputs: name -> speed property (multiplied by the global speed)
 CLOCK_SPEEDS = (("water", "speed_water"), ("lava", "speed_lava"), ("screens", "speed_screens"),
                 ("energy", "speed_energy"), ("effects", "speed_effects"), ("wind", "wind_speed"))
 
@@ -542,7 +481,6 @@ _FLUTTER_RE = re.compile(r"leaf|leaves|foliage|grass|fern|bush|shrub|plant|ivy|v
 
 
 def classify(mat):
-    """Animation kind of a material: water, waterfall, lava, screen, screen_scroll, energy, effect, wind, None."""
     from ..formats.castfile import GROUP_KEY
     low = mat.name.lower()
     if mat.get("r5_energy") or mat.get("r5_vfx"):
@@ -565,12 +503,11 @@ def classify(mat):
     if _WIND_RE.search(low):
         return "wind"
     if mat.get("r5_scroll"):
-        return "effect"          # scrolls in game (material constants of the export)
+        return "effect"
     return None
 
 
 def _drive(sock, scene, expr, variables):
-    """Driver on a node socket value. variables: [(name, data_path on the scene)]."""
     try:
         sock.driver_remove("default_value")
     except (TypeError, RuntimeError):
@@ -586,7 +523,7 @@ def _drive(sock, scene, expr, variables):
         t.id_type = "SCENE"
         t.id = scene
         t.data_path = path
-    drv.expression = expr       # simple expression: evaluated without Python (no auto-run needed)
+    drv.expression = expr
 
 
 def _clock(scene):
@@ -610,7 +547,6 @@ def _clock(scene):
     amp = N.new("ShaderNodeValue"); amp.name = amp.label = "wind_amp"; amp.location = (0, -800)
     _drive(amp.outputs[0], scene, "k", [("k", "r5_settings.wind_strength")])
     L.new(amp.outputs[0], out.inputs["wind_amp"])
-    # screen flicker: 0.82..1 from two sines of the screens clock
     scr = N["screens"].outputs[0]
     s1 = N.new("ShaderNodeMath"); s1.operation = "MULTIPLY"; s1.inputs[1].default_value = 23.0
     s2 = N.new("ShaderNodeMath"); s2.operation = "MULTIPLY"; s2.inputs[1].default_value = 7.3
@@ -644,17 +580,14 @@ def _output(nt):
     return outs[0] if outs else None
 
 
-# (du, dv) per second at speed 1, in UV units
 _SCROLL = {"water": (0.012, 0.025), "waterfall": (0.0, 0.35), "lava": (0.004, 0.012), "screen_scroll": (0.0, 0.12),
            "energy": (0.015, 0.03), "effect": (0.0, 0.06)}
 _CLOCK_OF = {"water": "water", "waterfall": "water", "lava": "lava", "screen": "screens", "screen_scroll": "screens",
              "energy": "energy", "effect": "effects", "wind": "wind", "cloth": "wind"}
-# models whose cloth waves in game (vertex-animated banners and flags); their own materials get the cloth flutter
 _NOT_CLOTH_MODEL_RE = re.compile(r"flag_?base|flag_?pole|_pole$|connection|holder|bracket")
 
 
 def _cloth_materials():
-    """Materials used ONLY by banner / flag models (a material shared with other props must not wave)."""
     cloth, other = set(), set()
     lib = bpy.data.collections.get(library.LIB_COLLECTION)
     if lib is None:
@@ -662,7 +595,7 @@ def _cloth_materials():
     for model in lib.children:
         low = model.name.lower()
         named = re.search(r"banner|(^|_)flags?(_|$)|fan_cloth", low) is not None
-        wind = low.endswith("_wind") and not _WIND_RE.search(low[:-5])      # "_wind" trees are foliage
+        wind = low.endswith("_wind") and not _WIND_RE.search(low[:-5])
         is_cloth = (named or wind) and not _NOT_CLOTH_MODEL_RE.search(low)
         for o in model.all_objects:
             if o.type == "MESH":
@@ -681,7 +614,7 @@ def _inject(mat, kind, clock):
     t = cg.outputs[_CLOCK_OF[kind]]
     L = nt.links
     done = False
-    own = mat.get("r5_scroll")                 # the game's scroll speed (material constants of the export)
+    own = mat.get("r5_scroll")
     if kind in _SCROLL or own:
         du, dv = _SCROLL.get(kind, (0.0, 0.0))
         if kind == "effect" and "cloud" in mat.name.lower():
@@ -708,8 +641,6 @@ def _inject(mat, kind, clock):
             L.new(add.outputs[0], vin)
             done = True
     if kind in ("screen", "screen_scroll"):
-        # screens and holograms flicker a little; holograms also get the bright scan band of a CRT running
-        # through them (model height), like in game
         glow = bool(mat.get("r5_glow"))
         gain = cg.outputs["flicker"]
         if glow:
@@ -760,9 +691,6 @@ def _inject(mat, kind, clock):
 
 
 def _inject_wind(mat, nt, cg, cloth=False):
-    """Foliage sway: world-space vertex displacement growing with the height in the model (the base stays put,
-    so leaves stay attached to their branches), plus a fast flutter on leaves / grass.
-    cloth: banners and flags ripple along their normal instead (waves running across the cloth)."""
     out = _output(nt)
     if out is None or out.inputs["Displacement"].is_linked:
         return False
@@ -845,7 +773,6 @@ def _inject_cloth(mat, nt, cg, out, x0, y0):
     L.new(tc.outputs["Object"], sep.inputs[0])
     geo = _new(nt, "ShaderNodeNewGeometry", "geo", (x0, y0 - 250))
     t = cg.outputs["wind"]
-    # two waves travelling across the cloth (object space, metres)
     w1 = m("SINE", m("ADD", m("ADD", m("MULTIPLY", t, 4.0, "c1", (x0 + 360, y0)),
                               m("MULTIPLY", sep.outputs[0], 2.5, "c2", (x0 + 360, y0 - 100)), "c3", (x0 + 480, y0)),
                      m("MULTIPLY", sep.outputs[2], 1.7, "c4", (x0 + 360, y0 - 200)), "c5", (x0 + 600, y0)),
@@ -873,7 +800,6 @@ def _inject_cloth(mat, nt, cg, out, x0, y0):
 
 
 def _remove_tagged(mat, prefix):
-    """Remove the nodes added by this module and give back the links they had replaced."""
     nt = mat.node_tree
     if nt is None:
         return False
@@ -882,7 +808,6 @@ def _remove_tagged(mat, prefix):
         return False
     L = nt.links
     for n in tagged:
-        # a vector offset / mix inserted in front of existing links: reconnect its original source
         if n.name.startswith((f"{TAG}_add_", f"{TAG}_flicker_")) and n.inputs[0].is_linked:
             src = n.inputs[0].links[0].from_socket
             if not src.node.name.startswith(prefix):
@@ -898,7 +823,6 @@ def _remove_tagged(mat, prefix):
 
 
 def _materials(scene):
-    """Materials of this add-on (map geometry and prop models)."""
     return [m for m in bpy.data.materials if m.get("apx_cast") and m.use_nodes and m.node_tree]
 
 
@@ -945,9 +869,6 @@ def shader_candidates(scene):
     return counts
 
 
-# ==========================================================================
-# LOD cross-fade (material side)
-# ==========================================================================
 FADE_GROUP = "R5_LODFade"
 FADE_TAG = "R5FADE"
 
@@ -964,8 +885,6 @@ def _fade_group():
     at.attribute_type = "INSTANCER"
     at.attribute_name = gn_instancer.FADE_ATTR
     v = at.outputs["Fac"]
-    # noise fixed on the model (object coordinates, 2 cm cells): both LODs of a prop read the same value at
-    # the same place, and it does not crawl from frame to frame
     tc = N.new("ShaderNodeTexCoord"); tc.location = (-800, -100)
     snap = N.new("ShaderNodeVectorMath"); snap.operation = "SNAP"; snap.location = (-600, -100)
     snap.inputs[1].default_value = (0.02, 0.02, 0.02)
@@ -983,10 +902,10 @@ def _fade_group():
                 L.new(val, x.inputs[i])
         return x.outputs[0]
 
-    a = m("SUBTRACT", 1.0, m("LESS_THAN", n, v, (-200, 200)), (0, 200))         # leaving LOD: noise >= v
+    a = m("SUBTRACT", 1.0, m("LESS_THAN", n, v, (-200, 200)), (0, 200))
     nv = m("MULTIPLY", v, -1.0, (-200, 0))
-    b = m("LESS_THAN", n, nv, (0, 0))                                            # arriving LOD: noise < -v
-    s = m("LESS_THAN", v, 0.0, (0, -200))                                       # arriving?
+    b = m("LESS_THAN", n, nv, (0, 0))
+    s = m("LESS_THAN", v, 0.0, (0, -200))
     diff = m("SUBTRACT", b, a, (200, 0))
     prod = m("MULTIPLY", s, diff, (400, 0))
     vis = m("ADD", a, prod, (600, 0))
@@ -1013,7 +932,6 @@ def _prop_materials():
 
 
 def ensure_lod_fade(scene):
-    """Add the LOD fade mask to every prop material (once). Returns the number of materials changed."""
     ng = _fade_group()
     n = 0
     for mat in _prop_materials():
@@ -1054,7 +972,6 @@ def remove_lod_fade():
 
 
 def after_import(scene):
-    """New props / materials while something is switched on: give them the same treatment."""
     s = scene.r5_settings
     if movers_enabled(scene):
         enable_movers(scene)
@@ -1064,9 +981,6 @@ def after_import(scene):
         ensure_lod_fade(scene)
 
 
-# ==========================================================================
-# Operators
-# ==========================================================================
 class R5_OT_movers(bpy.types.Operator):
     """Make the moving props move (fans, turbines, rotating rings, banners, balloons, Tridents). Each moving model
     is re-evaluated on every frame: switch it on once the map is loaded"""

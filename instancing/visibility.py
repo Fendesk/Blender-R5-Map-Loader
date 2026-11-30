@@ -1,12 +1,3 @@
-"""Show / hide triggers, tool brushes, light shafts & atmosphere volumes, game mode barriers
-and dev textures.
-
-The objects concerned carry the "apx_group" custom property, set at import time from the
-material name (toolstrigger, toolsblocklight, toolsskybox, *godray*, ar_*_barrier, dev_*...)
-or from the model name (light shaft / atmosphere models). Also works for objects inside the
-instanced LOD collections.
-"""
-
 import bpy
 
 from ..formats.castfile import GROUP_KEY, GROUPS

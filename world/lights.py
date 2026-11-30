@@ -1,12 +1,3 @@
-"""City lights: real lamps for the light sources of the map (street lamps, signs, floodlights...).
-
-The props only carry an emissive texture: it glows but lights nothing around it. "Find light sources" sorts the
-placed models into types (by model name, plus every model with an emissive material), then "Create lights"
-puts a point light at the emissive part of each placed prop. Every type has its own settings, applied live:
-on/off, power, colour (or each model's emissive colour), radius, shadows, and the glow of the emissive
-textures themselves.
-"""
-
 import math
 import re
 
@@ -19,7 +10,6 @@ from ..importer import library
 
 ROOT = "R5_City_Lights"
 
-# (id, label, model-name regex, default power W, default colour, default radius m, default light type)
 CATEGORIES = (
     ("street", "Street lamps", r"light_?pole|lightpole|lamp_?post|lamppost|street_?(light|lamp)|parking_?(post|light)|"
                                r"light_parking|(^|_)city_light|walkway_light|traffic_light|road_?light|(^|_)light_fc$",
@@ -40,24 +30,18 @@ CATEGORIES = (
     ("other", "Other glowing props", r"$^", 300.0, (1.0, 0.9, 0.8), 0.2, "POINT"),
 )
 _RX = {c[0]: re.compile(c[2]) for c in CATEGORIES}
-# settings kept when the light types are scanned again
 _KEEP = ("enabled", "power", "color", "use_model_color", "radius", "shadows", "emission", "max_lights",
          "light_type", "spot_angle", "spot_blend", "area_shape")
-# light sources that can stand without a glowing texture (the light goes at the top of the model)
 _NO_EMISSIVE_OK = {"street", "flood"}
 _EXCLUDE = re.compile(r"godray|god_ray|lightshaft|light_shaft|atmosphere|volumetric|light_beam|sunbeam|"
                       r"light_cone|lightcone|dust_motes|switch|lightning|_off(_|$)|no_lights?|(^|_)off_")
 
 
-# --------------------------------------------------------------------------
-# Settings
-# --------------------------------------------------------------------------
 def _cat_changed(self, context):
     apply_category(context.scene, self)
 
 
 def _cat_rebuild(self, context):
-    # colour mode change: the light datablocks are recoloured, the objects stay
     apply_category(context.scene, self)
 
 
@@ -105,9 +89,6 @@ class R5_LightCat(bpy.types.PropertyGroup):
                                         "first). Used by Create lights")
 
 
-# --------------------------------------------------------------------------
-# Scanning
-# --------------------------------------------------------------------------
 def _is_emissive(mat):
     if mat is None or not mat.use_nodes or mat.get("r5_additive"):
         return False
@@ -130,7 +111,7 @@ def _emissive_color(mat):
         px = np.empty(16 * 16 * 4, np.float32)
         small.pixels.foreach_get(px)
         p = px.reshape(-1, 4)[:, :3]
-        bright = p[p.max(1) > 0.25]                 # the lit pixels only
+        bright = p[p.max(1) > 0.25]
         if len(bright):
             c = bright.mean(0)
             rgb = tuple(float(v) / max(float(c.max()), 1e-6) for v in c)
@@ -151,12 +132,11 @@ def _model_lod0_objects(key):
     return [o for o in lods[0].all_objects if o.type == "MESH"]
 
 
-_EM_RES = 256          # the emissive texture is sampled at this size to find the glowing faces
-MAX_PER_MODEL = 12     # lights per prop at most (the biggest glowing parts)
+_EM_RES = 256
+MAX_PER_MODEL = 12
 
 
 def _emissive_pixels(mat):
-    """Luminance of the emissive texture, (H, W) floats, cached per image."""
     node = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.label == "emissive" and n.image), None)
     if node is None:
         return None
@@ -186,7 +166,6 @@ _emissive_pixels.cache = {}
 
 
 def _clusters(points, weights, cell):
-    """Group points closer than ~cell (grid cells that touch): list of index arrays."""
     keys = np.floor(points / cell).astype(np.int64)
     cells = {}
     for i, k in enumerate(map(tuple, keys)):
@@ -212,14 +191,8 @@ def _clusters(points, weights, cell):
 
 
 def _light_points(key):
-    """Where a model glows: [(model-space point, direction)], its emissive materials and an emissive colour.
-
-    Only the faces whose emissive texture is actually bright count (one material often covers the whole lamp:
-    the glowing parts are a region of its texture). They are grouped into separate parts (the four heads of a
-    parking lamp...), one light each, pointing along the part's normal. Lamp-like models without an emissive
-    texture get one light near the top, pointing down."""
     objs = _model_lod0_objects(key)
-    parts, mats, cols = [], [], []           # parts: (area, point, normal)
+    parts, mats, cols = [], [], []
     for o in objs:
         me = o.data
         em_slots = {i for i, ms in enumerate(o.material_slots) if _is_emissive(ms.material)}
@@ -236,7 +209,6 @@ def _light_points(key):
         nrm = nrm.reshape(-1, 3)
         area = np.empty(n, np.float32)
         me.polygons.foreach_get("area", area)
-        # UV centre of every face
         uvl = me.uv_layers.active
         fuv = None
         if uvl is not None and len(uvl.data) == len(me.loops):
@@ -248,7 +220,6 @@ def _light_points(key):
             me.polygons.foreach_get("loop_start", ls)
             me.polygons.foreach_get("loop_total", lt)
             fuv = np.add.reduceat(luv, ls, axis=0) / lt[:, None]
-        # vertex colours: "_vc" lamps, neon tubes and holograms are white textures tinted per vertex in game
         fcol = None
         ca = me.color_attributes.get("Col")
         if ca is not None and ca.domain == "CORNER" and len(ca.data) == len(me.loops):
@@ -304,10 +275,8 @@ def _light_points(key):
     if parts:
         parts.sort(key=lambda t: -t[0])
         biggest = parts[0][0]
-        # tiny glowing specks (indicator LEDs, texture noise) do not get a light of their own
         pts = [(p, d, rgb) for a, p, d, rgb in parts if a >= biggest * 0.05][:MAX_PER_MODEL]
     elif objs:
-        # lamp model without an emissive texture: near the top of its bounds, pointing down
         corners = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
         if corners:
             top = max(v.z for v in corners)
@@ -319,11 +288,10 @@ def _light_points(key):
 
 
 def _instances():
-    """{model key: [4x4 world matrices]} for GN instancers and instance empties."""
     out = {}
     for o in bpy.data.objects:
         if o.get("apx_sky"):
-            continue                    # 3D skybox: scenery tens of km away
+            continue
         key = o.get("apx_gn")
         if key and o.type == "MESH":
             me = o.data
@@ -350,7 +318,6 @@ def _instances():
             continue
         key = o.get("apx_model")
         if key and o.type == "EMPTY":
-            # (matrix_basis: the empties of a size class switched off in the viewports are never evaluated)
             out.setdefault(key, []).append((o.matrix_world if o.parent else o.matrix_basis).copy())
     return out
 
@@ -366,14 +333,12 @@ def categorize(key, has_emissive):
 
 
 def scan(scene):
-    """Sort the placed models into light types. Returns {cid: {key: (points, materials, colour, n_props)}}."""
     from ..instancing.regions import get_discs, outside_mask
     inst = _instances()
     discs = get_discs(scene)
     found = {}
     for key, matrices in inst.items():
         if len(discs):
-            # POIs shown (Regions / POI): only the props inside them get lights
             pos = np.array([tuple(mw.translation) for mw in matrices], dtype=np.float32)
             out = outside_mask(pos, discs)
             matrices = [mw for mw, o in zip(matrices, out) if not o]
@@ -412,9 +377,6 @@ def scan(scene):
     return found
 
 
-# --------------------------------------------------------------------------
-# Building
-# --------------------------------------------------------------------------
 def _root(scene):
     col = bpy.data.collections.get(ROOT)
     if col is None:
@@ -453,11 +415,10 @@ def clear(scene, cid=None):
             c.created = 0
 
 
-MAP_LIGHT_RADIUS = 3.0     # m: a map light entity this close to a glowing part gives it its colour
+MAP_LIGHT_RADIUS = 3.0
 
 
 def _map_lights(scene):
-    """KD-tree and colours of the map's own light entities (light / light_spot of the env .ent), stored at import."""
     from mathutils.kdtree import KDTree
     flat = scene.get("apx_map_lights")
     if not flat:
@@ -481,7 +442,6 @@ def _nearest_map_light(ml, wp):
 
 
 def build(scene, found=None, report=print):
-    """Create the point lights of every type (existing ones are replaced)."""
     s = scene.r5_settings
     if found is None:
         found = scan(scene)
@@ -492,9 +452,9 @@ def build(scene, found=None, report=print):
     for c in s.light_cats:
         models = found.get(c.cid, {})
         col = _cat_collection(scene, c.cid)
-        items = []          # (distance to cursor, world point, light data)
+        items = []
         for key, (pts, mats, colr, inst) in models.items():
-            datas = {}      # one light datablock per colour of this model
+            datas = {}
 
             def light_data(rgb):
                 q = tuple(round(v * 16) / 16 for v in rgb)
@@ -515,18 +475,16 @@ def build(scene, found=None, report=print):
                     items.append(((wp - cursor).length_squared, wp, wd, light_data(rgb), key))
         items.sort(key=lambda t: t[0])
         items = items[: c.max_lights]
-        items.sort(key=lambda t: t[4])               # name order: fast object creation
+        items.sort(key=lambda t: t[4])
         for _d, wp, wd, ld, key in items:
             o = bpy.data.objects.new(f"R5L_{key}", ld)
-            # spot / area lights shine along their local -Z: towards the outside of the glowing part
             if wd.length > 1e-6:
                 wd.normalize()
-                o.location = wp + wd * 0.03          # just in front of the glowing surface
+                o.location = wp + wd * 0.03
                 o.rotation_euler = wd.to_track_quat("-Z", "Y").to_euler()
             else:
                 o.location = wp
             col.objects.link(o)
-        # drop light datablocks that got no object (beyond the limit)
         for ld in [d for d in bpy.data.lights if d.get("r5_cat") == c.cid and d.users == 0]:
             bpy.data.lights.remove(ld)
         c.created = len(items)
@@ -537,14 +495,13 @@ def build(scene, found=None, report=print):
 
 
 def apply_category(scene, c):
-    """Push the settings of a light type to its lights and to the emissive materials of its props."""
     for ld in bpy.data.lights:
         if ld.get("r5_cat") != c.cid:
             continue
         if ld.type != c.light_type:
             name = ld.name
             ld.type = c.light_type
-            ld = bpy.data.lights[name]          # the type change gives the datablock a new Python class
+            ld = bpy.data.lights[name]
         ld.energy = c.power
         ld.use_shadow = c.shadows
         if ld.type == "AREA":
@@ -574,9 +531,6 @@ def apply_category(scene, c):
                 n.inputs["Emission Strength"].default_value = c.emission
 
 
-# --------------------------------------------------------------------------
-# Operators / panel
-# --------------------------------------------------------------------------
 class R5_OT_lights_scan(bpy.types.Operator):
     """Sort the placed props into light types (street lamps, signs, floodlights...)"""
     bl_idname = "r5.lights_scan"
@@ -617,7 +571,7 @@ class R5_PT_lights(bpy.types.Panel):
     bl_category = "R5 Map Loader"
     bl_label = "City lights"
     bl_idname = "R5_PT_lights"
-    bl_order = 5                 # below Sky, above Animation (ui.py)
+    bl_order = 5
     bl_options = {"DEFAULT_CLOSED"}
 
     @classmethod

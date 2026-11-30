@@ -1,10 +1,3 @@
-"""Progress bar of the map import.
-
-Blender does not redraw while an operator runs, so the import refreshes the progress itself: a bar + text in
-Blender's status bar, and the EX window when it is open. Every object the import adds tags the 3D views for a
-redraw, so a refresh also redraws them and evaluates the scene being built (~0.6 s on a full map): the refreshes
-are spaced by 10x their own duration (at least 0.5 s), which keeps them under ~10% of the import time.
-"""
 import sys
 import time
 
@@ -12,9 +5,9 @@ import bpy
 
 STATE = {"depth": 0, "title": "", "text": "", "frac": 0.0, "span": (0.0, 1.0), "t0": 0.0, "t_draw": 0.0, "cost": 0.0,
          "t_alive": 0.0}
-INTERVAL = 0.5          # shortest time between two refreshes (s)
-ALIVE_EVERY = 1.0       # Windows: tell the system Blender is alive at least this often (s)
-MAX_SHARE = 0.1         # a refresh waits 1 / MAX_SHARE times its own duration: at most ~10% of the import time
+INTERVAL = 0.5
+ALIVE_EVERY = 1.0
+MAX_SHARE = 0.1
 
 
 def active():
@@ -31,7 +24,6 @@ def begin(title):
 
 
 def stage(text, start, end):
-    """A part of the work, from `start` to `end` of the whole bar (0..1)."""
     if not active():
         return
     STATE["span"] = (start, end)
@@ -43,7 +35,6 @@ def stage(text, start, end):
 
 
 def update(f, text=None):
-    """f: 0..1 inside the current stage."""
     if not active():
         return
     s, e = STATE["span"]
@@ -73,9 +64,7 @@ def label():
     return f"{STATE['text']}  ·  {100 * STATE['frac']:.0f}%  ·  {el:.0f}s"
 
 
-# --------------------------------------------------------------------------
 def _status_text(win, text):
-    """The status bar is a global area (not in screen.areas): setting its text is what makes it redraw."""
     try:
         with bpy.context.temp_override(window=win):
             win.workspace.status_text_set(text)
@@ -91,36 +80,31 @@ def _refresh(force=False):
         return
     try:
         wm = bpy.context.window_manager
-        target = None           # a region away from the 3D views, for the context of the redraw
+        target = None
         for win in wm.windows:
             areas = win.screen.areas
             if any(a.type == "VIEW_3D" for a in areas):
                 _status_text(win, f"{STATE['title']}  ▸  {label()}")
             for area in areas:
                 if area.type == "VIEW_3D":
-                    area.tag_redraw()                # the loading panel in the middle of the view
+                    area.tag_redraw()
                     continue
                 for reg in area.regions:
                     if area.type == "TEXT_EDITOR" and reg.type == "WINDOW":
-                        reg.tag_redraw()            # the EX window
+                        reg.tag_redraw()
                         target = (win, area, reg)
                     elif target is None and reg.type == "HEADER":
                         target = (win, area, reg)
         if target is not None:
             win, area, reg = target
             with bpy.context.temp_override(window=win, area=area, region=reg):
-                # draws the tagged regions only (status bar, EX window), then swaps the windows
                 bpy.ops.wm.redraw_timer(type="DRAW_SWAP", iterations=1)
-        # every object the import adds also tags the 3D views: they are drawn too (and the scene evaluated)
         STATE["t_draw"] = time.monotonic()
         STATE["cost"] = STATE["t_draw"] - now
     except Exception as exc:  # noqa: BLE001
         print(f"[R5] progress: {exc}")
 
 
-# --------------------------------------------------------------------------
-# Loading panel in the middle of the 3D views
-# --------------------------------------------------------------------------
 _OVERLAY = []
 
 
@@ -203,7 +187,7 @@ def _status_bar(self, context):
     row = self.layout.row(align=True)
     sub = row.row(align=True)
     sub.ui_units_x = 12
-    if hasattr(sub, "progress"):            # the step and the time are in the status text next to it
+    if hasattr(sub, "progress"):
         sub.progress(factor=STATE["frac"], type="BAR", text=f"{100 * STATE['frac']:.0f}%")
 
 
@@ -220,13 +204,6 @@ def unregister():
     STATE["depth"] = 0
 
 
-# --------------------------------------------------------------------------
-# Windows "Not responding"
-# --------------------------------------------------------------------------
-# An import runs in one go on Blender's main thread. Windows considers a program hung when it has not looked at
-# its message queue for 5 s: it then replaces the window with a frozen, greyed copy titled "(Not Responding)",
-# which also hides the progress bar. PeekMessage with PM_NOREMOVE only looks: the queued clicks and keys stay
-# where they are, Blender handles them after the import, as before.
 _PEEK = []
 
 
@@ -250,7 +227,6 @@ def _peek_fn():
 
 
 def keep_alive(force=False):
-    """Call often during long work: at most once per ALIVE_EVERY seconds it tells Windows Blender is alive."""
     now = time.monotonic()
     if not force and now - STATE["t_alive"] < ALIVE_EVERY:
         return
@@ -261,6 +237,6 @@ def keep_alive(force=False):
     if p is not None:
         fn, msg = p
         try:
-            fn(msg, None, 0, 0, 0)          # PM_NOREMOVE
+            fn(msg, None, 0, 0, 0)
         except Exception:  # noqa: BLE001
             pass

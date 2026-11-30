@@ -19,7 +19,6 @@ PLACEMENT_EXT = (".ent", ".json", ".csv", ".mprt", ".nut")
 
 
 def exclude_regex(text):
-    """Whole words separated by _ / - . or digits; '*' = wildcard."""
     words = [w.strip().strip("_/").lower() for w in text.split(",") if w.strip().strip("_/")]
     if not words:
         return None
@@ -38,7 +37,6 @@ def _get_child_collection(parent, name):
 
 def _resolve_models_dir(s, paths):
     if any(p.lower().endswith(".nut") for p in paths):
-        # ReMap maps use props of any map: the chosen models folder(s), separated by ";"
         d = bpy.path.abspath(s.models_dir) if s.models_dir else ""
         dirs = [x.strip() for x in d.split(";") if x.strip() and os.path.isdir(x.strip())]
         if dirs:
@@ -46,7 +44,7 @@ def _resolve_models_dir(s, paths):
         raise RuntimeError("No models for this .nut map: set the Models folder to the '_models' folder of a map "
                            "export (several folders can be separated by ';')")
     d = bpy.path.abspath(s.models_dir) if s.models_dir else ""
-    if d and ";" in d:          # several folders (game import: export + fallback caches)
+    if d and ";" in d:
         dirs = [p.strip() for p in d.split(";") if p.strip() and os.path.isdir(p.strip())]
         if dirs:
             return ";".join(dirs)
@@ -62,9 +60,6 @@ def _resolve_models_dir(s, paths):
 
 
 def _other_exports(export_dirs, limit=40):
-    """The _images folders of the other map exports next to this one (same parent folder, and one level up:
-    maps-export-main/<season>/<map>). Materials that an export wrote without textures (R5Flowstate S30:
-    s2s_metal_trims_02_vc, district_bronze_trim_01, trim_metal_01...) have them in the exports of other seasons."""
     out, seen = [], {os.path.normcase(os.path.abspath(e)) for e in export_dirs}
     for e in export_dirs:
         parent = os.path.dirname(os.path.abspath(e))
@@ -94,8 +89,6 @@ def _other_exports(export_dirs, limit=40):
 
 
 def _texture_libraries(s, paths=()):
-    """Folders where textures are looked up by material name (materials exported without their textures), in
-    order: the export's own folders, then the other exports next to it (see _other_exports)."""
     out = []
     d = bpy.path.abspath(s.models_dir) if s.models_dir else ""
     for m in [x.strip() for x in d.split(";") if x.strip()]:
@@ -110,9 +103,6 @@ def _texture_libraries(s, paths=()):
 
 
 def _offset(scene, s, centroid_fn, ground_fn=None):
-    """Offset in meters removed from every position (props, geometry, ziplines, POIs): the map centre when
-    recentering, and the lowest point of the map in Z so that it sits on the ground grid (Z >= 0). Stored in
-    the scene: files imported later in the same scene line up with the first one."""
     if "apx_offset" in scene:
         return Vector(scene["apx_offset"])
     if not s.recenter and not s.lift_above_zero:
@@ -122,12 +112,12 @@ def _offset(scene, s, centroid_fn, ground_fn=None):
     if s.lift_above_zero and ground_fn is not None:
         older = any(c.name.startswith(("APX_World_", "APX_Map_")) and len(c.all_objects)
                     for c in scene.collection.children)
-        if not older:        # (a map imported by an older version stays at its game height: keep them aligned)
+        if not older:
             z = ground_fn()
             if z is not None:
                 off.z = z
             elif not s.recenter:
-                return off   # nothing to measure (a skybox alone): decided by the next map import
+                return off
     scene["apx_offset"] = tuple(off)
     return off
 
@@ -142,15 +132,13 @@ _ROT_AXES = {"roll": 0, "pitch": 1, "yaw": 2}
 
 
 class EntInfo:
-    """What the add-on reads from every entity file of a map export, besides the props."""
-
     def __init__(self):
-        self.brush = {}         # N -> origin of the entity using brush model "*N" (game units)
-        self.rotators = []      # [{origin, angles, axis_index, speed (deg/s), brushes [N], members [origin]}]
-        self.lights = []        # [(origin, linear rgb)] light / light_spot entities (the map's real lights)
-        self.effects = []       # [[name, x, y, z, pitch, yaw, roll, scale]] info_particle_system (effects.py)
-        self.fog_controllers = []   # env_fog_controller key values (sky.pick_map_fog)
-        self.fog_volumes = []       # fog_volume key values (target, priority)
+        self.brush = {}
+        self.rotators = []
+        self.lights = []
+        self.effects = []
+        self.fog_controllers = []
+        self.fog_volumes = []
 
 
 def _ent_files(paths):
@@ -162,8 +150,6 @@ def _ent_files(paths):
 
 
 def _scan_entities(paths):
-    """Brush model positions, rotating movers (script_mover_lightweight / script_rotator with what they move) and
-    the map's light entities, from the .ent files given and the 'entities' folders next to the files."""
     info = EntInfo()
     by_guid = {}
     rot_raw = []
@@ -225,8 +211,6 @@ def _scan_entities(paths):
             if mo.startswith("*") and mo[1:].isdigit():
                 r["brushes"].append(int(mo[1:]))
             r["members"].append(mpos)
-            # a linked prop (prop_dynamic) is matched by its own model only: other props standing at the same
-            # place do not turn (Broken Moon's Perpetual Core: the static supports under the spinning walls)
             r["member_models"].append(placement.model_key(mo) if mo and not mo.startswith("*") else None)
             stack += [v for k, v in m.items() if k.startswith("link_to_guid")]
         info.rotators.append(r)
@@ -234,17 +218,13 @@ def _scan_entities(paths):
 
 
 def _brush_origins(paths):
-    """{N: origin (game units)} of the brush entities ("model" "*N": breakable glass, func_brush, fog volumes,
-    triggers) found in the .ent files given and in the 'entities' folders next to the files."""
     return _scan_entities(paths).brush
 
 
 def _store_entities(scene, info, unit, offset, area=None):
-    """Rotators, map lights and effects in Blender coordinates, for motion.py, lights.py and effects.py."""
     from mathutils import Euler
     from ..world import effects, sky
     effects.store(scene, info.effects, unit, offset, area)
-    # the map's own fog (Sky > Fog > Use the map's fog)
     fog = sky.pick_map_fog(info.fog_controllers, info.fog_volumes)
     if fog is not None:
         scene["r5_map_fog"] = json.dumps(sky.map_fog_record(fog, unit, -float(offset[2])))
@@ -256,15 +236,11 @@ def _store_entities(scene, info, unit, offset, area=None):
         pitch, yaw, roll = (math.radians(a) for a in r["angles"])
         mat = Euler((roll, pitch, yaw), "XYZ").to_matrix()
         axis = [float(v) for v in mat.col[r["axis_index"]]]
-        # members: the rotator itself and what it links to. Most rotator brushes are collision only (no render
-        # mesh in any BSP, server, client or retail): the visible part is a static prop placed at the pivot or on
-        # the brush origin (koi sign frame, district_fan_large_01, projectors), matched by position in motion.py
         pts = [r["origin"]] + list(r["members"])
         models = [None] + list(r.get("member_models") or [None] * len(r["members"]))
         rots.append({"pivot": list(np.array(r["origin"]) * unit - off), "axis": axis,
                      "rate": r["speed"] / 360.0, "brushes": r["brushes"],
                      "members": [list(np.array(m) * unit - off) for m in pts], "member_models": models})
-    # the same rotator written twice (Broken Moon: once with its links, once without): one entry, links merged
     merged = {}
     for r in rots:
         k = (tuple(round(v, 2) for v in r["pivot"]), tuple(round(v, 3) for v in r["axis"]), round(r["rate"], 5))
@@ -284,12 +260,10 @@ def _store_entities(scene, info, unit, offset, area=None):
         scene["apx_map_lights"] = a.ravel().tolist()
 
 
-# Sky / vista models placed far outside the playable map (skybox copies, distant scenery)
 _FAR_MODEL_RE = re.compile(r"(^|/)(vistas?|skybox)/|_se$|(^|_)skybox(_|$)")
 
 
 def _props_min_z(placements, available, unit):
-    """Lowest point of every imported prop (Blender units): model bounds turned by the prop's pitch / roll."""
     from . import library
     by_key = {}
     for p in placements:
@@ -303,7 +277,7 @@ def _props_min_z(placements, available, unit):
         if b is None:
             continue
         lo, hi = b
-        a = np.radians(np.array([p.angles for p in ps], dtype=np.float64))     # pitch, yaw, roll
+        a = np.radians(np.array([p.angles for p in ps], dtype=np.float64))
         pitch, roll = a[:, 0], a[:, 2]
         r2 = np.stack([-np.sin(pitch), np.sin(roll) * np.cos(pitch), np.cos(roll) * np.cos(pitch)], axis=1)
         low = np.minimum(r2 * lo, r2 * hi).sum(1)
@@ -313,15 +287,11 @@ def _props_min_z(placements, available, unit):
 
 
 def ground_level(z, gap=60.0, max_share=0.02):
-    """Height of the bottom of the map from height samples (Blender units). Maps keep a few disconnected pieces
-    far below the playable area (skybox room, test rooms, a distant backdrop: Olympus has some 400 to 700 m
-    under its lowest island): when at most `max_share` of the samples lie under an empty band higher than
-    `gap` metres, they are left below."""
     z = np.sort(np.asarray(z, dtype=np.float64))
     if len(z) == 0:
         return None
     d = np.diff(z)
-    below = np.arange(1, len(z))                 # samples under each gap
+    below = np.arange(1, len(z))
     cut = np.nonzero((d > gap) & (below <= max_share * len(z)))[0]
     return float(z[cut[-1] + 1]) if len(cut) else float(z[0])
 
@@ -334,8 +304,6 @@ def _map_name(path):
 
 
 def _material_params(paths):
-    """Shader constants of the materials (r5mex: <map>_materials.json next to the .mprt / .cast), see
-    castfile.MATERIAL_PARAMS. {} when the export has none."""
     out = {}
     for p in paths:
         d = os.path.dirname(p)
@@ -362,7 +330,6 @@ def is_skybox_file(path):
     return os.path.basename(path).lower().endswith("_skybox.mprt")
 
 
-# --------------------------------------------------------------------------
 def _world_z(paths, unit, brush):
     zs = []
     for wp in paths:
@@ -400,8 +367,6 @@ def _clear_effects(scene):
 
 
 def clear_map(context):
-    """Remove the loaded map(s) from the file: props, map geometry, skybox, model library, city lights, region,
-    POIs, movers and the stored offset. Node groups, sky and render settings stay. Returns the objects removed."""
     from ..world import lights, motion
     scene = context.scene
     s = scene.r5_settings
@@ -433,12 +398,10 @@ def clear_map(context):
     n = len(objs)
     bpy.data.batch_remove(list(objs))
     bpy.data.batch_remove(list(cols))
-    # their meshes, then the materials and images nothing uses any more (data without users is dropped when the
-    # file is saved anyway; data kept with a fake user is not touched)
     bpy.data.batch_remove([d for d in datas if d.users == 0])
     bpy.data.batch_remove([m for m in bpy.data.materials if m.users == 0])
     bpy.data.batch_remove([i for i in bpy.data.images if i.users == 0])
-    for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx"):
+    for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx", "r5_sky_fog"):
         if k in scene:
             del scene[k]
     s.pois.clear()
@@ -453,15 +416,13 @@ def clear_map(context):
     lod_system.invalidate()
     try:
         from . import outliner
-        outliner.sync(scene)            # the Outliner's objects back (light Outliner of a big Empties map)
+        outliner.sync(scene)
     except Exception as exc:  # noqa: BLE001
         print(f"[R5] clear map: {exc}")
     return n
 
 
 def map_pois(paths, default_radius):
-    """POIs of a map export, read before importing it: [(name, kind, origin, radius)] in game units, from the
-    .ent files given and the 'entities' folder next to the files (same names as the Regions / POI list)."""
     zones = []
     for fp in _ent_files(paths):
         try:
@@ -473,8 +434,6 @@ def map_pois(paths, default_radius):
 
 
 def import_map(context, paths, report=print, poi="", poi_scale=1.0):
-    """poi: name of a point of interest of the map (Regions / POI list): only the props and the geometry
-    inside it are imported (its radius x poi_scale). Shows a progress bar (progress.py) while it runs."""
     name = os.path.splitext(os.path.basename(paths[0]))[0] if paths else "map"
     progress.begin(f"R5 import: {name}{f' ({poi})' if poi else ''}")
     try:
@@ -482,7 +441,7 @@ def import_map(context, paths, report=print, poi="", poi_scale=1.0):
     finally:
         progress.end()
     from . import outliner
-    outliner.collapse_soon()            # the new collections closed in the Outliner
+    outliner.collapse_soon()
     return result
 
 
@@ -498,7 +457,6 @@ def _import_map(context, paths, report, poi, poi_scale):
 
     world_paths = [p for p in paths if p.lower().endswith(".cast")]
     place_paths = [p for p in paths if os.path.splitext(p)[1].lower() in PLACEMENT_EXT]
-    # 3D skybox (r5mex: <map>_skybox.mprt, vista props already moved and scaled to where the game shows them)
     sky_paths = [p for p in place_paths if is_skybox_file(p)]
     place_paths = [p for p in place_paths if p not in sky_paths]
     if s.import_skybox:
@@ -508,15 +466,12 @@ def _import_map(context, paths, report, poi, poi_scale):
                 sky_paths.append(cand)
     sky_only = bool(sky_paths) and not place_paths and not world_paths
     if s.import_world and not world_paths:
-        # the .cast next to the .mprt, unless another geometry was given (R5Flowstate: a Legion+ export of the
-        # map replaces the collision terrain of the cache)
         for p in place_paths:
             if p.lower().endswith(".mprt"):
                 cand = os.path.splitext(p)[0] + ".cast"
                 if os.path.isfile(long_path(cand)) and cand not in world_paths:
                     world_paths.append(cand)
 
-    # Entities: .vpk picked directly, or the "Entities" field filled in when loading an .mprt
     vpk_paths = [p for p in paths if p.lower().endswith(".vpk")]
     extra = bpy.path.abspath(s.ent_path) if s.ent_path else ""
     if extra and os.path.isfile(extra) and any(p.lower().endswith(".mprt") for p in place_paths):
@@ -526,7 +481,6 @@ def _import_map(context, paths, report, poi, poi_scale):
         elif extra not in place_paths:
             place_paths.append(extra)
     elif not extra and s.auto_entities:
-        # r5mex export: <map>_LOD0.mprt + entities/<map>_script.ent (doors, loot bins, evac towers...)
         for p in list(place_paths):
             if p.lower().endswith(".mprt"):
                 ent = os.path.join(os.path.dirname(p), "entities", f"{_map_name(p)}_script.ent")
@@ -534,7 +488,6 @@ def _import_map(context, paths, report, poi, poi_scale):
                     place_paths.append(ent)
 
     progress.stage("Reading placements and entities", 0.0, 0.05)
-    # 1) Placements --------------------------------------------------------
     placements, ziplines, zones, sun = [], [], [], {}
 
     def take(data, label):
@@ -550,7 +503,7 @@ def _import_map(context, paths, report, poi, poi_scale):
             with open(long_path(p), "r", encoding="utf-8", errors="replace") as f:
                 take(placement.parse_ent_full(f.read()), os.path.basename(p))
         elif p.lower().endswith(".nut"):
-            take(placement.parse_nut(p), os.path.basename(p))      # ReMap custom map script
+            take(placement.parse_nut(p), os.path.basename(p))
         else:
             placements.extend(placement.load_placements(p))
     kinds = tuple(k.strip().lower() for k in s.ent_files.split(",") if k.strip())
@@ -564,7 +517,6 @@ def _import_map(context, paths, report, poi, poi_scale):
             report(f"{os.path.basename(sk)} skipped (compressed in the VPK)")
     if not place_paths and ent_names:
         place_paths = [os.path.join(os.path.dirname(vpk_paths[0]), ent_names[0])]
-    # editor helpers of the entity files (editor_ref, editor_traverse, mp_titan_spawn...): invisible in game
     placements = [p for p in placements
                   if p.classname == "prop_static" or not p.model.replace("\\", "/").lower().startswith("mdl/dev/")]
     total_raw = len(placements)
@@ -575,18 +527,16 @@ def _import_map(context, paths, report, poi, poi_scale):
         c = Vector(s.region_center)
         r2 = s.region_radius ** 2
         placements = [p for p in placements if (Vector(p.origin) - c).length_squared <= r2]
-    area = None                     # (x, y, radius) game units: import only one POI
+    area = None
     if poi:
         default_r = s.poi_default_radius / s.unit_scale
         found = {n: (o, r) for n, _k, o, r in regions.zone_list(zones, default_r)}
-        if poi not in found:        # (entities not loaded with the map: read them from the export)
+        if poi not in found:
             found.update({n: (o, r) for n, _k, o, r in map_pois(place_paths + world_paths, default_r)})
         if poi not in found:
             raise RuntimeError(f"POI '{poi}' not found in the entities of this map")
         o, r = found[poi]
         area = (o[0], o[1], r * poi_scale)
-        # props whose origin is a little outside can still reach into the area: refined with their model size
-        # once the models are loaded
         reach = (area[2] + 4000.0) ** 2
         placements = [p for p in placements if (p.origin[0] - o[0]) ** 2 + (p.origin[1] - o[1]) ** 2 <= reach]
         ziplines = [z for z in ziplines
@@ -602,7 +552,6 @@ def _import_map(context, paths, report, poi, poi_scale):
             return Vector(a.mean(axis=0) * unit)
         return Vector((0, 0, 0))
 
-    # entities: brush model positions (their meshes are exported around the origin), rotating movers, lights
     ents = _scan_entities(world_paths + place_paths) if (world_paths or place_paths) else EntInfo()
     brush = ents.brush
 
@@ -612,7 +561,6 @@ def _import_map(context, paths, report, poi, poi_scale):
     library.reset_caches()
     wm = context.window_manager
     if placements or sky_pl:
-        # 2) Unique models ------------------------------------------------
         progress.stage("Indexing the models folder", 0.05, 0.07)
         models_dir = _resolve_models_dir(s, place_paths or sky_paths)
         index = library.build_index(models_dir)
@@ -627,11 +575,11 @@ def _import_map(context, paths, report, poi, poi_scale):
             if lods:
                 available[key] = lods
             elif not files:
-                missing.append(key)          # not in the models folder
+                missing.append(key)
             elif key in library.FAILED:
-                failed.append(key)           # in the folder, but its file could not be read
+                failed.append(key)
             else:
-                empty.append(key)            # read, but without any mesh
+                empty.append(key)
             if i % 50 == 0:
                 print(f"[R5] models {i}/{len(keys)}")
         wm.progress_end()
@@ -659,7 +607,6 @@ def _import_map(context, paths, report, poi, poi_scale):
     if not sky_only:
         _store_entities(scene, ents, unit, offset, area)
 
-    # 3) Map geometry ------------------------------------------------------
     progress.stage("Map geometry", 0.70, 0.85)
     rotor_brushes = {n for r in ents.rotators for n in r["brushes"]}
     for wp in world_paths:
@@ -668,7 +615,6 @@ def _import_map(context, paths, report, poi, poi_scale):
 
     progress.stage("Placing props", 0.85, 0.94)
     if placements:
-        # 4) Instances ----------------------------------------------------
         map_name = _map_name(place_paths[0])
         map_col = _get_child_collection(scene.collection, f"APX_Map_{map_name}")
         if s.instancing_mode == "GN":
@@ -696,7 +642,6 @@ def _import_map(context, paths, report, poi, poi_scale):
     progress.stage("Skybox, ziplines, POIs", 0.94, 0.96)
     n_sky = 0
     if sky_pl:
-        # skybox: its own collection, always LOD0, never hidden by the culling or the regions (gn_instancer)
         sky_name = _map_name(sky_paths[0])
         sky_col = _get_child_collection(scene.collection, f"APX_Sky_{sky_name}")
         groups = {}
@@ -712,6 +657,18 @@ def _import_map(context, paths, report, poi, poi_scale):
         n_dome = _skybox_backdrop(groups, available, {placement.model_key(p.model) for p in placements}, offset)
         report(f"Skybox: {n_sky} vista props ({os.path.basename(sky_paths[0])})"
                f"{f', {n_dome} sky dome(s) drawn unlit' if n_dome else ''}")
+        fog = sky_camera_fog(sky_paths + place_paths + world_paths, unit)
+        if fog:
+            mats = {sl.material for key in groups for c in available[key][:1] for o in c.all_objects
+                    for sl in getattr(o, "material_slots", ()) if sl.material}
+            for m in mats:
+                castfile.add_sky_fog(m, fog["color"], fog["start"], fog["half"])
+            for o in sky_col.all_objects:
+                if o.get("apx_sky"):
+                    o["r5_sky_fog_max"] = fog["max"]
+            scene["r5_sky_fog"] = True
+            apply_sky_fog(scene)
+            report(f"Skybox fog of the map: {fog['max'] * 100:.0f}% (Sky > Skybox fog)")
 
     if ziplines and s.import_ziplines:
         map_name = _map_name(place_paths[0]) if place_paths else "map"
@@ -722,14 +679,14 @@ def _import_map(context, paths, report, poi, poi_scale):
     if poi:
         idx = next((i for i, p in enumerate(s.pois) if p.name == poi), -1)
         if idx >= 0:
-            s.poi_index = idx               # the imported POI is the selected one of the list
+            s.poi_index = idx
     if sun:
         s.map_sun_json = json.dumps(sun)
         from ..world import sky
         from ..interface import properties as _props
         s.sky_sun_color = sky.default_sun_color(s)
         if s.sky_use_map_sun:
-            _props.sync_sun_sliders(s)        # the sliders start from the map's sun direction
+            _props.sync_sun_sliders(s)
     progress.stage("Finishing (viewport, movers, LODs)", 0.96, 1.0)
     regions.get_region(scene)
     regions.ensure_clip_modifiers(scene)
@@ -749,19 +706,19 @@ def _import_map(context, paths, report, poi, poi_scale):
     visibility.apply(scene)
     try:
         from ..world import motion
-        motion.after_import(scene)          # movers / animated shaders / LOD fade already switched on
+        motion.after_import(scene)
     except Exception as exc:  # noqa: BLE001
         report(f"Movers / shaders: {exc}")
     try:
         from ..world import effects
-        effects.after_import(scene, report)  # map effects, falling leaves, water plane (Effects & water)
+        effects.after_import(scene, report)
     except Exception as exc:  # noqa: BLE001
         report(f"Effects: {exc}")
     try:
         from ..world import banners, sky
         if s.sky_fog:
-            sky._fog_object(scene, s)          # the fog box around the new map
-        banners.after_import(scene, report)    # player banners on the flex screens
+            sky._fog_object(scene, s)
+        banners.after_import(scene, report)
     except Exception as exc:  # noqa: BLE001
         report(f"Fog / banners: {exc}")
     context.view_layer.update()
@@ -794,16 +751,7 @@ _RAY_FLAGS = ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_tr
 
 
 def _skybox_backdrop(groups, available, map_keys, offset):
-    """The game draws the 3D skybox behind the map, as a backdrop: it casts no shadow and blocks no light.
-    Its sky dome (olympus_mu2_se: 30 km wide, 13 km high) encloses the whole map: as a plain mesh it would
-    shade the map from the sun and from the world's light (black map in Cycles, dark in EEVEE).
-    - Every skybox model is seen by the camera only (no shadow, not seen by light rays). EEVEE reads these
-      flags on the objects of the instanced model, Cycles on the instancer: both are set. A model also placed
-      on the map keeps its flags there.
-    - The models enclosing the map (the domes) show their textures unlit, as in game (sky, stars, far ground),
-      except the materials shared with other models (lit scenery).
-    Returns the number of domes."""
-    origin = Vector((-offset.x, -offset.y, -offset.z))   # the sky_camera: game origin of the skybox
+    origin = Vector((-offset.x, -offset.y, -offset.z))
     domes, others = [], []
     for key, items in groups.items():
         b = library.model_bounds(key)
@@ -844,10 +792,52 @@ def _skybox_backdrop(groups, available, map_keys, offset):
     return len(domes)
 
 
+def sky_camera_fog(paths, unit):
+    for fp in _ent_files(paths):
+        if not os.path.basename(fp).lower().endswith("_env.ent"):
+            continue
+        try:
+            with open(long_path(fp), "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for blk in _ENT_BLOCK_RE.finditer(text):
+            b = blk.group(1)
+            if "sky_camera" not in b:
+                continue
+            kv = dict(_KV_RE.findall(b))
+            if kv.get("classname") != "sky_camera" or kv.get("fogenable", "0") != "1":
+                continue
+
+            def num(k, d=0.0):
+                try:
+                    return float(kv.get(k, d))
+                except ValueError:
+                    return d
+            dens = max(0.0, min(1.0, num("fogdensity", 0.0)))
+            if dens <= 0:
+                return None
+            rgb = placement._vec(kv.get("fogcolor", "128 128 128"), 3, 128.0)
+            strength = max(0.0, num("fogcolorstrength", 1.0))
+            color = [(max(0.0, min(255.0, c)) / 255.0) ** 2.2 * strength for c in rgb]
+            zb, zt = num("fogzbottom"), num("fogztop")
+            hb, ht = max(num("foghalfdistbottom", 2000.0), 1.0), max(num("foghalfdisttop", 2000.0), 1.0)
+            z = placement._vec(kv.get("origin", "0 0 0"))[2]
+            k = max(0.0, min(1.0, (z - zb) / (zt - zb))) if abs(zt - zb) > 1e-3 else 0.0
+            return {"max": dens, "start": max(num("fogdistoffset"), 0.0) * unit,
+                    "half": (hb + (ht - hb) * k) * unit, "color": color}
+    return None
+
+
+def apply_sky_fog(scene):
+    amount = scene.r5_settings.skybox_fog
+    for o in scene.objects:
+        if o.get("apx_sky") and "r5_sky_fog_max" in o:
+            o[castfile.SKY_FOG_ATTR] = float(o["r5_sky_fog_max"]) * amount
+            o.update_tag()
+
+
 def _vc_stats(objects):
-    """{material name: (mean vertex colour brightness, vertex alpha varies)} of the faces using it. The cards
-    of a sky dome (clouds, traffic) have a near-black vertex colour that is not a tint, and a vertex alpha that
-    fades them out at their borders."""
     acc = {}
     for o in objects:
         if o.type != "MESH" or not o.data.polygons:
@@ -864,7 +854,7 @@ def _vc_stats(objects):
         mi = np.empty(npoly, np.int32); me.polygons.foreach_get("material_index", mi)
         if col.domain == "CORNER":
             lt = np.empty(npoly, np.int32); me.polygons.foreach_get("loop_total", lt)
-            per = np.repeat(mi, lt)             # loops are stored polygon after polygon
+            per = np.repeat(mi, lt)
         else:
             cv = np.empty(len(me.loops), np.int32); me.loops.foreach_get("vertex_index", cv)
             lt = np.empty(npoly, np.int32); me.polygons.foreach_get("loop_total", lt)
@@ -886,8 +876,6 @@ def _vc_stats(objects):
 
 
 def fit_clip_to_sky(context, scene):
-    """The 3D skybox lies tens of km away (the vista models are scaled x1000): push the clip end of the 3D views
-    and of the scene camera past it. Returns the new clip end (m) or 0."""
     far = max((float(o.get("apx_sky_far", 0.0)) for o in scene.objects if o.get("apx_sky")), default=0.0)
     if far <= 0:
         return 0.0
@@ -899,16 +887,13 @@ def fit_clip_to_sky(context, scene):
                 if sp.clip_end < end:
                     sp.clip_end = end
                     if sp.clip_start < 1.0:
-                        sp.clip_start = 1.0       # keeps the depth precision over such a range
+                        sp.clip_start = 1.0
     if scene.camera is not None and scene.camera.type == "CAMERA" and scene.camera.data.clip_end < end:
         scene.camera.data.clip_end = end
     return end
 
 
 def _frame_views(context, placements, unit, offset):
-    """Point the 3D views at the imported props when they are not looking at them. ReMap maps (.nut) are
-    often built far from the origin (1 km up in the sky): the view stayed on an empty grid, and as the
-    off-screen props are not instanced, View All could not find them either."""
     wm = context.window_manager
     if bpy.app.background or not wm.windows:
         return
@@ -925,7 +910,7 @@ def _frame_views(context, placements, unit, offset):
             r3d = sp.region_3d
             v = np.array(r3d.view_location[:])
             if np.all(v >= lo - margin) and np.all(v <= hi + margin):
-                continue            # already looking inside the imported area
+                continue
             r3d.view_location = Vector(center)
             r3d.view_distance = min(max(size * 0.6, 30.0), 4000.0)
             if sp.clip_end < r3d.view_distance * 4:
@@ -933,11 +918,10 @@ def _frame_views(context, placements, unit, offset):
             area.tag_redraw()
 
 
-ZIPLINE_YELLOW =(1.0, 0.62, 0.02, 1.0)      # linear; the yellow cables of the game (sRGB ~ #FFCF1A)
+ZIPLINE_YELLOW =(1.0, 0.62, 0.02, 1.0)
 
 
 def zipline_material():
-    """Yellow cable material (Solid colour and Principled BSDF), also fixes older grey ones."""
     mat = bpy.data.materials.get("R5_zipline_cable") or bpy.data.materials.new("R5_zipline_cable")
     mat.diffuse_color = ZIPLINE_YELLOW
     if not mat.get("r5_zip_v2"):
@@ -972,7 +956,6 @@ def _create_ziplines(ziplines, map_col, map_name, unit, offset):
 
 def _xf(p, unit, offset):
     pitch, yaw, roll = (math.radians(a) for a in p.angles)
-    # Source/Apex: R = Rz(yaw) * Ry(pitch) * Rx(roll)  ==  Blender XYZ Euler (roll, pitch, yaw)
     loc = (p.origin[0] * unit - offset.x, p.origin[1] * unit - offset.y, p.origin[2] * unit - offset.z)
     return loc, (roll, pitch, yaw), p.scale
 
@@ -993,22 +976,11 @@ def _instances_gn(scene, placements, available, map_col, map_name, unit, offset)
 
 
 def _grid_size(xy):
-    """Side of the cells of the props (Blender units): about 16 x 16 cells over the map, 64 m to 1 km."""
     ext = float(np.max(np.ptp(xy, axis=0))) if len(xy) else 1.0
     return float(2.0 ** round(math.log2(min(max(ext / 16.0, 64.0), 1024.0))))
 
 
 def _instances_empty(placements, available, map_col, map_name, unit, offset, s, wm=None):
-    """One empty per prop, sorted into cells of the map (<map>_cell_XX_YY) and, in each cell, into size classes
-    (lod_system.SIZE_NAMES). The LOD system switches a whole class of a cell off in the viewports (its
-    collection's "Disable in Viewports") once none of its props is drawn: Blender then leaves those empties out
-    of the viewport scene. With all of them in it, every LOD change made Blender rebuild its scene of 433,000
-    objects (World's Edge: ~20 s); with the hidden classes left out, it only rebuilds the props in view.
-    The empties are made in a collection outside the scene, every class switched off, and linked to the map at
-    the end: the viewports stay light (and the progress bar moving) while they are made."""
-    # Blender keeps bpy.data.objects sorted by name: creating "a", "z", "a.001", "m"... inserts in the
-    # middle of the list every time (quadratic, ~15 min for World's Edge). Creating the empties in name
-    # order always appends at the end (linear, ~25 s for 433k props).
     keyed = sorted(((placement.model_key(p.model), p) for p in placements), key=lambda kp: kp[0])
     keyed = [(k, p) for k, p in keyed if available.get(k)]
     total = len(keyed)
@@ -1035,7 +1007,7 @@ def _instances_empty(placements, available, map_col, map_name, unit, offset, s, 
             b = buckets[(i, j, c)] = bpy.data.collections.new(
                 f"{map_name}_cell_{i:02d}_{j:02d}_{lod_system.SIZE_NAMES[c]}")
             b[lod_system.BUCKET_TAG] = int(c)
-            b.hide_viewport = True              # (the LOD system shows the ones in view)
+            b.hide_viewport = True
             cc.children.link(b)
         return b
 
@@ -1069,14 +1041,11 @@ def _instances_empty(placements, available, map_col, map_name, unit, offset, s, 
     return total
 
 
-# --------------------------------------------------------------------------
 _WHOLE_MAP = ("NONE", "Whole map", "Import the whole map")
-# Enum items of the POI list, kept alive here (Blender does not copy the strings of dynamic enum items)
 _POI_CACHE = {"key": None, "items": [_WHOLE_MAP]}
 
 
 def _selected_map(op, context):
-    """The map file selected in the file browser (or the operator's file)."""
     path = ""
     sp = getattr(context, "space_data", None)
     params = getattr(sp, "params", None) if sp is not None and sp.type == "FILE_BROWSER" else None
@@ -1179,7 +1148,6 @@ class R5_OT_import_map(bpy.types.Operator, ImportHelper):
         else:
             paths = [self.filepath]
         try:
-            # the enum value, or the name kept when the list could not be rebuilt at execution
             poi = self.poi if self.poi else self.poi_name
             poi = "" if poi == "NONE" else poi
             replacing = self.replace and map_loaded(context.scene)
@@ -1198,7 +1166,7 @@ class R5_OT_import_map(bpy.types.Operator, ImportHelper):
         except (RuntimeError, ValueError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        failed = sum(1 for k in library.FAILED if not library.get_model_lods(k))   # (no LOD could be read)
+        failed = sum(1 for k in library.FAILED if not library.get_model_lods(k))
         if missing or failed:
             self.report({"WARNING"}, f"{len(missing)} models not found, {failed} import failed: see the "
                                      f"'APX_missing_models' text")
@@ -1245,7 +1213,7 @@ class R5_OT_make_real(bpy.types.Operator):
         sel = [o for o in context.selected_objects if "apx_model" in o]
         for o in sel:
             o.hide_viewport = False
-            o.instance_type = "COLLECTION"     # culled empties have their instancing switched off
+            o.instance_type = "COLLECTION"
         bpy.ops.object.duplicates_make_real(use_base_parent=False, use_hierarchy=False)
         for o in sel:
             bpy.data.objects.remove(o, do_unlink=True)

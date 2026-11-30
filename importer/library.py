@@ -1,11 +1,3 @@
-"""Model library: indexes the exported files (RSX, Legion+...), imports each model once and
-builds its LOD collections.
-
-Each unique model is imported ONCE into the hidden "APX_Library" collection. Every LOD level
-is a sub-collection "<model>__LOD<n>". Map props are collection instances, so geometry is
-never duplicated in memory.
-"""
-
 import math
 import os
 import re
@@ -25,12 +17,7 @@ _LOD_FILE_RE = re.compile(r"^(?P<base>.+?)[_\-\. ]?lod[_\-]?(?P<lod>\d+)$", re.I
 _LOD_OBJ_RE = re.compile(r"lod[_\-]?(\d+)", re.IGNORECASE)
 
 
-# --------------------------------------------------------------------------
-# Model folder index
-# --------------------------------------------------------------------------
 def build_index(root):
-    """Return {model_key: {lod: path}}. Extension preference = SUPPORTED_EXT order.
-    `root` may list several folders separated by ";": the first folder holding a model wins."""
     if ";" in root:
         merged = {}
         for r in (p.strip() for p in root.split(";")):
@@ -51,7 +38,7 @@ def build_index(root):
                 base, lod = m.group("base").lower(), int(m.group("lod"))
             else:
                 base, lod = stem.lower(), 0
-            path = long_path(os.path.join(dirpath, fn))     # (deeper than MAX_PATH: keeps the prefix)
+            path = long_path(os.path.join(dirpath, fn))
             slot = index.setdefault(base, {})
             old = slot.get(lod)
             if old is None or prio[ext] < prio[os.path.splitext(old)[1].lower()]:
@@ -59,15 +46,11 @@ def build_index(root):
     return index
 
 
-# --------------------------------------------------------------------------
-# Collections
-# --------------------------------------------------------------------------
-_EXCLUDED = set()          # (view layer, library) pairs already excluded during this import (see reset_caches)
-RADIUS = {}                # model key -> radius (m): bpy.data.collections.get() is slow with thousands of models
+_EXCLUDED = set()
+RADIUS = {}
 
 
 def reset_caches():
-    """At the start of an import and when the map is removed."""
     _EXCLUDED.clear()
     RADIUS.clear()
 
@@ -78,8 +61,6 @@ def get_library_collection(scene):
         lib = bpy.data.collections.new(LIB_COLLECTION)
     if lib.name not in scene.collection.children:
         scene.collection.children.link(lib)
-    # Excluded from the view layer: the library is never drawn or evaluated directly. Searching the layer
-    # collections took ~4 ms per model: done once per import.
     vl = bpy.context.view_layer
     key = (vl.as_pointer(), lib.as_pointer())
     if key not in _EXCLUDED:
@@ -103,7 +84,6 @@ def lod_collection_name(key, lod):
 
 
 def get_model_lods(key):
-    """Ordered list of the existing LOD collections of a model."""
     out = []
     i = 0
     while True:
@@ -119,11 +99,7 @@ def bounds_collection(key):
     return bpy.data.collections.get(f"{key}__BOUNDS")
 
 
-# --------------------------------------------------------------------------
-# File import
-# --------------------------------------------------------------------------
 def _import_file(path):
-    """Import one file and return the new objects."""
     before = set(bpy.data.objects)
     ext = os.path.splitext(path)[1].lower()
     if ext in (".glb", ".gltf"):
@@ -136,7 +112,7 @@ def _import_file(path):
         else:
             bpy.ops.import_scene.obj(filepath=path)
     elif ext == ".cast":
-        from ..formats import castfile      # built-in reader (the Cast add-on is not needed)
+        from ..formats import castfile
         return castfile.import_model_cast(path, bpy.context.scene.r5_settings)
     elif ext == ".semodel":
         if not hasattr(bpy.ops.import_scene, "semodel"):
@@ -150,7 +126,6 @@ def _import_file(path):
 
 
 def _strip_to_meshes(objs):
-    """Keep meshes only, with transforms applied and no armature."""
     meshes = []
     for o in objs:
         if o.type == "MESH":
@@ -166,7 +141,6 @@ def _strip_to_meshes(objs):
     for o in objs:
         if o.type != "MESH":
             bpy.data.objects.remove(o, do_unlink=True)
-    # Bake the transform into the geometry (the model must sit at identity)
     for o in meshes:
         if o.data.users > 1:
             o.data = o.data.copy()
@@ -176,7 +150,6 @@ def _strip_to_meshes(objs):
 
 
 def _join(objs, name):
-    """Merge several meshes into one object without bpy.ops (fast, no context needed)."""
     if len(objs) == 1:
         objs[0].name = name
         objs[0].data.name = name
@@ -224,7 +197,6 @@ def _merge_by_distance(obj, dist):
 
 
 def _make_decimated(src_obj, ratio, name):
-    """Create a decimated copy (automatically generated LOD)."""
     tmp = bpy.data.objects.new("__r5_tmp", src_obj.data)
     bpy.context.scene.collection.objects.link(tmp)
     mod = tmp.modifiers.new("dec", "DECIMATE")
@@ -234,8 +206,6 @@ def _make_decimated(src_obj, ratio, name):
     me = bpy.data.meshes.new_from_object(tmp.evaluated_get(dg))
     me.name = name
     bpy.data.objects.remove(tmp, do_unlink=True)
-    # Decimation carries stale custom normals (some flipped / zero length -> black patches):
-    # replace them with clean smooth normals computed from the simplified geometry
     if len(me.vertices) and len(me.polygons):
         vn = np.empty(len(me.vertices) * 3, np.float32)
         me.vertex_normals.foreach_get("vector", vn)
@@ -247,11 +217,10 @@ def _make_decimated(src_obj, ratio, name):
     return obj
 
 
-FAILED = {}         # model key -> (file, error) of the files that could not be read (operators: "Import failed")
+FAILED = {}
 
 
 def _radius(objs):
-    """Radius (Blender units) of model-space meshes around their origin."""
     r = 0.0
     for o in objs:
         n = len(o.data.vertices)
@@ -270,16 +239,11 @@ def _word_regex(text):
     return re.compile(r"(?:^|[/_\-\.\d])(?:" + "|".join(parts) + r")(?=$|[/_\-\.\d])")
 
 
-# Neon tubes, letters, holograms and screens: the Decimate collapse breaks their thin shapes (E-District's neon
-# fish signs became jagged blobs at LOD1 / LOD2). They are light, they keep their full mesh.
 _FULL_DETAIL_RE = re.compile(r"neon|holo|hologram|(^|_)signs?(_|$)|sign_|screen|display|(^|_)led(_|$)|_text|logo|"
                              r"letters?(_|$)|billboard|poster")
 
 
 def keep_full_detail(key, radius, settings):
-    """Why a model gets no decimated LODs, or None. The Decimate collapse makes holes in buildings (thin walls,
-    façades made of several parts: at LOD2 only 25% of the faces are left) and big models are seen from far
-    away: they keep their full mesh."""
     if radius >= settings.auto_lod_max_radius:
         return f"radius {radius:.0f} m"
     if _FULL_DETAIL_RE.search(key.lower()):
@@ -291,8 +255,6 @@ def keep_full_detail(key, radius, settings):
 
 
 def lod_ratios(settings):
-    """Face ratio of each generated LOD: ratio^i, never below the minimum ratio (levels that would be the same
-    as the previous one are not generated)."""
     out = []
     for i in range(1, settings.max_lods):
         r = max(settings.auto_lod_ratio ** i, settings.auto_lod_min_ratio)
@@ -302,14 +264,7 @@ def lod_ratios(settings):
     return out
 
 
-# --------------------------------------------------------------------------
-# Main API
-# --------------------------------------------------------------------------
 def ensure_model(key, files, settings, scene):
-    """Import a model (all its LODs) unless it is already in the library.
-
-    files: {lod: path}. Returns the list of LOD collections (may be empty).
-    """
     existing = get_model_lods(key)
     if existing:
         return existing
@@ -322,7 +277,7 @@ def ensure_model(key, files, settings, scene):
     unit = settings.unit_scale
     fx = is_fx_model(key)
 
-    lod_objects = {}   # lod -> mesh objects
+    lod_objects = {}
 
     max_lod = settings.max_lods if settings.use_lod else 1
     for lod in sorted(files.keys()):
@@ -338,16 +293,13 @@ def ensure_model(key, files, settings, scene):
         if not meshes:
             continue
         if fx:
-            # Light shaft / atmosphere volume: the whole model goes to the "fx" group
             for o in meshes:
                 o[GROUP_KEY] = "fx"
         elif is_vfx_model(key):
-            # Energy dome / hologram shell: visible, but see-through
             for o in meshes:
                 for slot in o.material_slots:
                     make_vfx(slot.material)
 
-        # A single file holding several LODs in its object names?
         groups = {}
         for o in meshes:
             m = _LOD_OBJ_RE.search(o.name)
@@ -357,7 +309,6 @@ def ensure_model(key, files, settings, scene):
                 for o in objs:
                     bpy.data.objects.remove(o, do_unlink=True)
                 continue
-            # Grouped objects (triggers, tools...) stay separate so they can be hidden
             normal = [o for o in objs if GROUP_KEY not in o]
             special = [o for o in objs if GROUP_KEY in o]
             if settings.join_meshes and normal:
@@ -368,9 +319,8 @@ def ensure_model(key, files, settings, scene):
         bpy.data.collections.remove(model_root)
         return []
 
-    ordered = [lod_objects[k] for k in sorted(lod_objects)]     # contiguous 0..n
+    ordered = [lod_objects[k] for k in sorted(lod_objects)]
 
-    # Axis correction + scale: baked ONCE into the geometry
     xf = Matrix.Scale(unit, 4) @ corr
     for objs in ordered:
         for o in objs:
@@ -378,7 +328,6 @@ def ensure_model(key, files, settings, scene):
             if settings.merge_distance > 0:
                 _merge_by_distance(o, settings.merge_distance)
 
-    # Generated LODs when the model only has one (r5mex exports LOD0 only)
     if settings.use_lod and settings.auto_generate_lods and len(ordered) == 1 and not fx \
             and keep_full_detail(key, _radius(ordered[0]), settings) is None:
         base = ordered[0]
@@ -410,7 +359,6 @@ def ensure_model(key, files, settings, scene):
         model_root["apx_bmin"] = [float(v) for v in bmin]
         model_root["apx_bmax"] = [float(v) for v in bmax]
 
-    # "Bounding box" level (very far): reuses the last LOD geometry
     if settings.use_lod and settings.use_bounds_level:
         bcol = bpy.data.collections.new(f"{key}__BOUNDS")
         model_root.children.link(bcol)
@@ -443,7 +391,6 @@ def model_radius(key):
 
 
 def model_bounds(key):
-    """(min xyz, max xyz) of the model's LOD0 in Blender units (model space), or None."""
     c = bpy.data.collections.get(key)
     if c is not None and "apx_bmin" in c:
         return np.array(c["apx_bmin"][:], np.float64), np.array(c["apx_bmax"][:], np.float64)

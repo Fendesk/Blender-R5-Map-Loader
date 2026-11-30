@@ -1,12 +1,10 @@
-"""Cameras from the viewport: a new camera (or the active one) placed exactly where the 3D view looks from."""
 import bpy
 from bpy.props import BoolProperty
 
-COLLECTION = "R5 Cameras"        # not a map root: replacing the map keeps the cameras
+COLLECTION = "R5 Cameras"
 
 
 def _view3d(context):
-    """(area, space, region_3d) of the 3D view the operator runs in, or the largest one of the window."""
     sp = context.space_data
     if sp is not None and sp.type == "VIEW_3D" and context.region_data is not None:
         return context.area, sp, context.region_data
@@ -30,11 +28,9 @@ def _collection(scene):
 
 
 def _copy_view(cam_ob, area, space, r3d, scene):
-    """Put the camera object and its lens where the viewport looks from (perspective, ortho or a camera view)."""
     cd = cam_ob.data
     src = scene.camera if r3d.view_perspective == "CAMERA" else None
     if src is not None and src is not cam_ob:
-        # the view looks through a camera: copy that camera (the view adds nothing)
         cam_ob.matrix_world = src.matrix_world.copy()
         if src.type == "CAMERA":
             for k in ("type", "lens", "lens_unit", "sensor_fit", "sensor_width", "sensor_height", "ortho_scale",
@@ -47,11 +43,9 @@ def _copy_view(cam_ob, area, space, r3d, scene):
     cd.shift_x = cd.shift_y = 0.0
     if r3d.view_perspective == "ORTHO":
         cd.type = "ORTHO"
-        # an orthographic view shows about 2 x view_distance across its larger side (36 mm / lens zoom)
         cd.ortho_scale = r3d.view_distance * 72.0 / space.lens
     else:
         cd.type = "PERSP"
-        # the viewport draws with a 72 mm sensor: same field of view as half the lens on 36 mm
         cd.lens = space.lens / 2.0
     cd.clip_start = space.clip_start
     cd.clip_end = space.clip_end
@@ -106,7 +100,7 @@ class R5_OT_camera_from_view(bpy.types.Operator):
                 ob.select_set(True)
                 context.view_layer.objects.active = ob
             except RuntimeError:
-                pass                 # the collection is excluded from the view layer
+                pass
         if self.look_through and scene.camera is ob:
             r3d.view_perspective = "CAMERA"
         self.report({"INFO"}, f"{'Created' if created else 'Moved'} {ob.name}"

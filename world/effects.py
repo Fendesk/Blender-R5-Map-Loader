@@ -1,19 +1,3 @@
-"""Map effects (sparks, electricity, steam, fire, fog, dust, snow, insects...), falling leaves and a water plane.
-
-What the exports give: the info_particle_system entities of the map (entities/<map>_fx.ent...): an effect NAME
-(P_sparks_dir_MD_LOOP, P_env_steam_bunker_256_lit, env_ground_fog_256...), a position, an orientation and a
-scale. The effects themselves (particle systems of the game's effect paks) are not in the exports: each name is
-sorted into a kind and drawn by a procedural Geometry Nodes particle system. The particles are computed from the
-scene time (looping, no simulation cache): every frame is direct, scrubbing and renders work, and nothing is
-evaluated while the timeline does not move. The size in the name (_64, _256, _1k: game units) is the area of the
-area effects (fog, dust, leaves, snow).
-
-  - Effects: one point cloud object per kind (R5_FX_<kind>), the effect entities as points.
-  - Falling leaves: the leaf / petal effects of the map, plus leaves falling from every tree of the map
-    (R5_FX_tree_leaves: one point per tree, at its canopy, tinted with the colour of its foliage).
-  - Water plane: a large animated water surface around the map (R5_Water_Plane), at the map's sea level.
-"""
-
 import json
 import math
 import re
@@ -30,11 +14,6 @@ ROOT = "R5_Effects"
 GROUP_VERSION = 1
 UNIT = 0.0254
 
-# (id, label, name regex, node group, shading, colour, parameters)
-#   group: SPRITE (camera-facing quads), TUMBLE (flat quads turning: leaves, butterflies), ARC (electric arcs)
-#   shading: EMIT (additive glow), LIT (soft lit puffs), LEAF (cut-out leaf shape, lit)
-#   dir: UP (rise), FWD (the entity's forward axis), NONE
-#   area: default half size of the emission box (m) when the name has no size; area_names: the name size is used
 KINDS = (
     ("electric", "Electricity", r"elec|zap|lightning|tesla|shock|(^|_)arcs?(_|$)|_nrg(_|$)|phase_nrg|ground_phase",
      "ARC", "EMIT", (0.35, 0.72, 1.0),
@@ -131,9 +110,6 @@ def _name_mult(low):
     return 1.0
 
 
-# --------------------------------------------------------------------------
-# Settings
-# --------------------------------------------------------------------------
 def _kind_changed(self, context):
     apply_kind(context.scene, self)
 
@@ -215,11 +191,7 @@ class R5_FxSettings(bpy.types.PropertyGroup):
                                description="Height of the small waves (bump)")
 
 
-# --------------------------------------------------------------------------
-# Data read at import (operators._scan_entities / _store_entities)
-# --------------------------------------------------------------------------
 def entity_record(kv, origin):
-    """[name, x, y, z, pitch, yaw, roll, scale] (game units) of an info_particle_system entity, or None."""
     name = kv.get("effect_name", "")
     if not name or kv.get("in_skybox", "0") == "1" or kv.get("start_active", "1") == "0":
         return None
@@ -232,7 +204,6 @@ def entity_record(kv, origin):
 
 
 def store(scene, records, unit, offset, area=None):
-    """Effect entities in Blender coordinates, kept in the scene ("apx_fx") for build_effects."""
     out = []
     for name, x, y, z, p, yw, r, sc in records:
         if area is not None:
@@ -255,7 +226,6 @@ def records(scene):
 
 
 def scan(scene):
-    """Fill the kinds list with the effect counts of the map (settings of the kinds already listed are kept)."""
     fx = scene.r5_fx
     counts = {}
     for rec in records(scene):
@@ -280,9 +250,6 @@ def unknown_effects(scene):
     return out
 
 
-# --------------------------------------------------------------------------
-# Geometry Nodes
-# --------------------------------------------------------------------------
 def _iface(ng, name, kind, default=None, in_out="INPUT"):
     s = ng.interface.new_socket(name, in_out=in_out, socket_type=kind)
     if default is not None and hasattr(s, "default_value"):
@@ -291,8 +258,6 @@ def _iface(ng, name, kind, default=None, in_out="INPUT"):
 
 
 class _B:
-    """Small node-building helper."""
-
     def __init__(self, ng):
         self.ng, self.N, self.L = ng, ng.nodes, ng.links
         self.x = 0
@@ -349,7 +314,6 @@ class _B:
         return n.outputs[0]
 
     def noise(self, idx, k, seed):
-        """Random colour (3 values in 0..1) and value from (index, k, seed)."""
         n = self.node("ShaderNodeTexWhiteNoise", noise_dimensions="3D")
         self.link(self.xyz(idx, k, seed), n.inputs["Vector"])
         return n.outputs["Color"], n.outputs["Value"]
@@ -369,13 +333,11 @@ def _quad(b):
 
 
 def _clip_group():
-    """Region clip (regions.py): effects outside the POIs shown are removed."""
     from ..instancing.regions import get_clip_group
     return get_clip_group()
 
 
 def particles_group(mode):
-    """mode SPRITE: quads facing the active camera; TUMBLE: quads turning in every direction."""
     name = f"R5_FX_{mode.title()}"
     ng = bpy.data.node_groups.get(name)
     if ng is not None and ng.get("apx_ver") == GROUP_VERSION:
@@ -414,14 +376,12 @@ def particles_group(mode):
                   b.math("MULTIPLY_ADD", r3x, 0.5, 0.75))
     phase = b.math("FRACT", b.math("ADD", b.math("DIVIDE", t, life), r3y))
     age = b.math("MULTIPLY", phase, life)
-    # spawn point in the emission box, velocity, gravity
     spawn = b.vmath("MULTIPLY", b.vmath("MULTIPLY_ADD", r1, (2.0, 2.0, 2.0), (-1.0, -1.0, -1.0)),
                     b.attr("r5_box", "FLOAT_VECTOR"))
     jitter = b.vmath("SCALE", b.vmath("MULTIPLY_ADD", r2, (2.0, 2.0, 2.0), (-1.0, -1.0, -1.0)), scale=G["Spread"])
     vel = b.vmath("ADD", b.attr("r5_dir", "FLOAT_VECTOR"), jitter)
     fall = b.math("MULTIPLY", b.math("MULTIPLY", G["Gravity"], 0.5), b.math("MULTIPLY", age, age))
     move = b.vmath("ADD", b.vmath("SCALE", vel, scale=age), b.xyz(0.0, 0.0, fall))
-    # sway and orbit
     tau = 6.2832
     sx = b.math("SINE", b.math("MULTIPLY_ADD", t, 1.3, b.math("MULTIPLY", r3z, tau)))
     sy = b.math("COSINE", b.math("MULTIPLY_ADD", t, 1.1, b.math("MULTIPLY", r3x, tau)))
@@ -433,7 +393,6 @@ def particles_group(mode):
     sp = b.node("GeometryNodeSetPosition")
     b.link(dup.outputs["Geometry"], sp.inputs["Geometry"])
     b.link(offset, sp.inputs["Offset"])
-    # fade in / out (steady effects: always visible), blink
     fin = b.math("DIVIDE", phase, 0.12, clamp=True)
     fout = b.math("DIVIDE", b.math("SUBTRACT", 1.0, phase), 0.35, clamp=True)
     alpha = b.math("MAXIMUM", b.math("MULTIPLY", fin, fout), G["Steady"])
@@ -448,7 +407,6 @@ def particles_group(mode):
     size = b.math("MULTIPLY", size, b.math("MULTIPLY_ADD", r2x, 0.8, 0.6))
     size = b.math("MULTIPLY", size, b.math("MAXIMUM", b.math("MULTIPLY_ADD", G["Grow"], phase, 1.0), 0.05))
     size = b.math("MULTIPLY", size, blink)
-    # orientation
     if mode == "SPRITE":
         cam = b.node("GeometryNodeInputActiveCamera")
         oi = b.node("GeometryNodeObjectInfo", transform_space="RELATIVE")
@@ -474,7 +432,6 @@ def particles_group(mode):
 
 
 def arcs_group():
-    """Electric arcs: jagged lines from each point in random directions, re-drawn many times per second."""
     name = "R5_FX_Arcs"
     ng = bpy.data.node_groups.get(name)
     if ng is not None and ng.get("apx_ver") == GROUP_VERSION:
@@ -524,7 +481,6 @@ def arcs_group():
     b.link(length, iop.inputs["Scale"])
     real = b.node("GeometryNodeRealizeInstances")
     b.link(iop.outputs[0], real.inputs[0])
-    # jagged: random offsets along each arc, none at its ends
     pidx = b.node("GeometryNodeInputIndex").outputs[0]
     rj, _ = b.noise(pidx, 5.3, step)
     fac = b.node("GeometryNodeSplineParameter").outputs["Factor"]
@@ -535,7 +491,6 @@ def arcs_group():
     sp = b.node("GeometryNodeSetPosition")
     b.link(real.outputs[0], sp.inputs["Geometry"])
     b.link(jit, sp.inputs["Offset"])
-    # each arc is shown only part of the time
     cidx = b.node("GeometryNodeInputIndex").outputs[0]
     _c, rv = b.noise(cidx, 7.7, step)
     dele = b.node("GeometryNodeDeleteGeometry", domain="CURVE")
@@ -566,9 +521,6 @@ def _set_inputs(obj, values):
             mod_set(mod, ids[k], v)
 
 
-# --------------------------------------------------------------------------
-# Materials
-# --------------------------------------------------------------------------
 def _render_method(mat, method):
     from ..formats.castfile import _set_render_method
     _set_render_method(mat, method)
@@ -661,9 +613,6 @@ def _set_material_values(mat, color, strength):
         n.outputs[0].default_value = strength
 
 
-# --------------------------------------------------------------------------
-# Objects
-# --------------------------------------------------------------------------
 def _root(scene):
     col = bpy.data.collections.get(ROOT)
     if col is None:
@@ -691,7 +640,7 @@ def _points_object(scene, name, pts, attrs):
     o["apx_fx"] = True
     for f in ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_transmission",
               "visible_volume_scatter"):
-        setattr(o, f, False)          # light effects: seen by the camera only (cheaper, and no dark patches)
+        setattr(o, f, False)
     _root(scene).objects.link(o)
     from ..instancing.regions import get_region, CLIP_MOD
     from ..instancing.gn_instancer import mod_set
@@ -704,7 +653,6 @@ def _points_object(scene, name, pts, attrs):
 
 
 def _kind_values(k, kd):
-    """Modifier inputs of a kind from its defaults and its settings."""
     p = kd[6]
     if kd[3] == "ARC":
         return {"Count": max(0, round(p["count"] * k.amount)), "Size": k.size, "Flicker": p["flicker"],
@@ -799,8 +747,6 @@ def _build_kind(scene, k, items):
 
 
 def build_effects(scene, report=print):
-    """(Re)create the effect objects from the effect entities stored at import (the leaf / petal effects are
-    part of the falling leaves, build_leaves)."""
     fx = scene.r5_fx
     clear(scene, effects=True, leaves=False, water=False)
     scan(scene)
@@ -817,9 +763,7 @@ def build_effects(scene, report=print):
     return n
 
 
-# ---- falling leaves from the trees ----
 def _foliage_color(key):
-    """Mean colour of the leaves of a tree model (its foliage albedo), darkened like lit leaves."""
     from ..formats.castfile import _FOLIAGE_RE
     for c in library.get_model_lods(key)[:1]:
         for o in c.all_objects:
@@ -847,7 +791,6 @@ def _foliage_color(key):
 
 
 def tree_points(scene):
-    """Canopies of every placed tree: (centre, half box, fall height) in Blender units."""
     pts, boxes, lives, tints = [], [], [], []
     for o in scene.objects:
         key = o.get("apx_gn")
@@ -892,7 +835,7 @@ def build_leaves(scene, report=print):
     k = next(k for k in fx.kinds if k.cid == "leaves")
     leaf_fx = _by_kind(scene).get("leaves")
     if leaf_fx:
-        _build_kind(scene, k, leaf_fx)                   # the leaf / petal effects of the map
+        _build_kind(scene, k, leaf_fx)
     pts, boxes, heights, tints = tree_points(scene)
     if not pts:
         report(f"Falling leaves: {len(leaf_fx or ())} leaf effects, no tree found in the map")
@@ -904,7 +847,6 @@ def build_leaves(scene, report=print):
              "r5_dir": ("FLOAT_VECTOR", [(0.0, 0.0, -fall)] * len(pts)),
              "r5_size": ("FLOAT", [kd[6]["size"]] * len(pts)),
              "r5_tint": ("FLOAT_VECTOR", tints),
-             # a leaf lives as long as it takes to reach the ground
              "r5_life": ("FLOAT", [h / fall / life for h in heights])}
     o = _points_object(scene, "R5_FX_tree_leaves", pts, attrs)
     _add_modifier(o, particles_group("TUMBLE"), fx_material("R5_FX_leaves", "LEAF"), 3)
@@ -914,15 +856,12 @@ def build_leaves(scene, report=print):
     return len(pts)
 
 
-# ---- water plane ----
 WATER = "R5_Water_Plane"
 
 
 def detect_water_level(scene):
-    """Height of the map's own water: the largest flat surface using a water material, else None."""
     bins = {}
     for o in scene.objects:
-        # map geometry only: the prop instancers are point clouds (their slots only show the model's materials)
         if o.type != "MESH" or o.get("apx_gn") or o.get("apx_fx") or o.name == WATER:
             continue
         me = o.data
@@ -942,7 +881,7 @@ def detect_water_level(scene):
             bins[float(z)] = bins.get(float(z), 0.0) + float(a)
     if not bins:
         return None
-    z, area = max(bins.items(), key=lambda kv: kv[1])          # the largest flat water surface
+    z, area = max(bins.items(), key=lambda kv: kv[1])
     return z if area > 50.0 else None
 
 
@@ -963,13 +902,10 @@ def _map_center(scene):
 
 
 WATER_MAT_VERSION = 3
-# Wave layers (metres): long swell stretched along its crests, chop, ripples. Each drifts with the time.
 _WAVES = ((60.0, 150.0, 0.6, 0.05, 2.0), (12.0, 18.0, 0.2, 0.22, 3.0), (2.2, 2.6, 0.04, 0.7, 2.0))
 
 
 def water_material():
-    """Deep water: dark glossy surface whose waves are a bump of three layers of 4D noise (metres, world
-    position), animated by the timeline. Seen from the map, the swell shows in the reflections of the sky."""
     name = "R5_Water"
     mat = bpy.data.materials.get(name)
     if mat is not None and mat.get("r5_water_ver") == WATER_MAT_VERSION and mat.node_tree:
@@ -996,7 +932,7 @@ def water_material():
         sc = N.new("ShaderNodeVectorMath"); sc.operation = "MULTIPLY"; sc.location = (-1100, y)
         sc.inputs[1].default_value = (1.0 / sx, 1.0 / sy, 1.0 / max(sx, sy))
         L.new(geo.outputs["Position"], sc.inputs[0])
-        rot = N.new("ShaderNodeVectorRotate"); rot.location = (-900, y)     # each layer goes its own way
+        rot = N.new("ShaderNodeVectorRotate"); rot.location = (-900, y)
         rot.rotation_type = "Z_AXIS"
         rot.inputs["Angle"].default_value = (0.35, 1.2, 2.3)[i]
         L.new(sc.outputs[0], rot.inputs["Vector"])
@@ -1020,7 +956,6 @@ def water_material():
             add = N.new("ShaderNodeMath"); add.operation = "ADD"; add.location = (-300, y)
             L.new(total, add.inputs[0]); L.new(h.outputs[0], add.inputs[1])
             total = add.outputs[0]
-    # troughs darker, crests lighter (light through the thin crests): the waves show even under a flat sky
     mr = N.new("ShaderNodeMapRange"); mr.location = (0, 450); mr.name = "R5_Crest"
     mr.inputs["From Min"].default_value = -0.5
     mr.inputs["From Max"].default_value = 0.5
@@ -1063,7 +998,7 @@ def build_water(scene, report=print):
         if not o.get("r5_height_set"):
             lvl = detect_water_level(scene)
             if lvl is not None:
-                fx["water_height"] = lvl        # no update callback loop: the object is placed below
+                fx["water_height"] = lvl
                 report(f"Water plane at the map's water level: {lvl:.1f} m")
             o["r5_height_set"] = True
         cx, cy = _map_center(scene)
@@ -1079,8 +1014,6 @@ def update_water(scene):
         return
     cx, cy = o.get("r5_center", (0.0, 0.0))
     o.location = (cx, cy, fx.water_height)
-    # real size in the mesh (object scale 1): the bump of the waves is in metres, a 40 km object scale would
-    # flatten it
     o.scale = (1.0, 1.0, 1.0)
     h = fx.water_size * 500.0
     me = o.data
@@ -1091,7 +1024,7 @@ def update_water(scene):
         for i, c in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
             uv.data[i].uv = c
         me.update()
-    mat = water_material()              # (a plane of 0.20.0: material with the new waves)
+    mat = water_material()
     if not me.materials:
         me.materials.append(mat)
     elif me.materials[0] != mat:
@@ -1106,7 +1039,6 @@ def update_water(scene):
             b.inputs["Distance"].default_value = fx.water_waves
 
 
-# ---- removal ----
 def clear(scene, effects=True, leaves=True, water=True):
     for o in list(bpy.data.objects):
         n = o.name
@@ -1122,7 +1054,6 @@ def clear(scene, effects=True, leaves=True, water=True):
 
 
 def after_import(scene, report=print):
-    """Called at the end of a map import: effects and the options already switched on."""
     fx = scene.r5_fx
     scan(scene)
     if fx.effects:
@@ -1133,9 +1064,6 @@ def after_import(scene, report=print):
         build_water(scene, report)
 
 
-# --------------------------------------------------------------------------
-# Operators / panel
-# --------------------------------------------------------------------------
 class R5_OT_fx_rebuild(bpy.types.Operator):
     """Create the effects again (after a new import, or to apply the default look again)"""
     bl_idname = "r5.fx_rebuild"
@@ -1174,7 +1102,7 @@ class R5_PT_effects(bpy.types.Panel):
     bl_category = "R5 Map Loader"
     bl_label = "Effects & water"
     bl_idname = "R5_PT_effects"
-    bl_parent_id = "R5_PT_motion"    # inside Animation (ui.py), below its Speeds / Wind sub-panels
+    bl_parent_id = "R5_PT_motion"
     bl_order = 10
     bl_options = {"DEFAULT_CLOSED"}
 

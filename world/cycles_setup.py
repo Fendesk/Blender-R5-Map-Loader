@@ -1,18 +1,3 @@
-"""Cycles setup for a full map.
-
-Cycles handles the Geometry Nodes instances natively (each unique mesh is stored once), so the
-whole map can be path traced. What this preset takes care of:
-  - GPU when one is enabled in Preferences > System > Cycles Render Devices,
-  - samples + denoising (render and viewport), adaptive sampling,
-  - light paths suited to a large outdoor map, with enough TRANSPARENT bounces for foliage /
-    fences (alpha cutouts need them, otherwise they render black),
-  - texture size limit at render time (a full map uses thousands of 2K textures),
-  - persistent data (faster re-renders / animations),
-  - LOD at render time: from the camera, without field-of-view culling (props behind the camera
-    still cast shadows and show in reflections); only props that are tiny on screen are dropped,
-  - a sky + sun when the scene has no world lighting.
-"""
-
 import bpy
 
 from . import sky
@@ -66,11 +51,10 @@ def setup_cycles(context, preset):
         c.texture_limit = s.cycles_texture_limit
     r.use_persistent_data = True
     from ..instancing import lod_system
-    lod_system.ensure_render_lock(scene)     # the props change before every frame (see lod_system)
+    lod_system.ensure_render_lock(scene)
     c.use_auto_tile = True
     c.tile_size = 2048
 
-    # LOD at render time
     s.render_mode = "LOD0" if (final and s.cycles_final_lod0) else "CAMERA"
     s.render_frustum = False
 

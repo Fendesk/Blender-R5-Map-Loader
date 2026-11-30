@@ -1,16 +1,10 @@
-"""Sidebar (N) > R5 Map Loader.
-
-Top-level panels, in the order of the work: Map (import) > Display > Regions / POI > Performance > Sky >
-City lights (lights.py) > Animation > Camera & Render. Every panel keeps its main buttons on top; settings
-used less often live in sub-panels closed by default.
-"""
 import bpy
 
 from ..instancing import optimize
 from ..importer import progress
 
 
-SIDEBAR = [True]                 # False in the EX version (exwin.py): its interface is a separate window
+SIDEBAR = [True]
 
 
 class _Base:
@@ -20,7 +14,6 @@ class _Base:
 
     @classmethod
     def poll(cls, context):
-        # during an import only the Map panel (with the progress bar) is drawn: the others read the whole scene
         return SIDEBAR[0] and (not progress.active() or cls.bl_idname == "R5_PT_import")
 
 
@@ -42,9 +35,6 @@ def _icon_header(icon):
     return draw_header
 
 
-# ==========================================================================
-# 1. Map: import
-# ==========================================================================
 class R5_PT_import(_Base, bpy.types.Panel):
     """Import exported maps (r5mex / Legion+ / RSX), entity files and ReMap scripts."""
     bl_label = "Map"
@@ -56,7 +46,6 @@ class R5_PT_import(_Base, bpy.types.Panel):
         s = _settings(context)
         col = self.layout.column()
         if not hasattr(s, "auto_entities"):
-            # settings class of the previous version still loaded (update installed without restarting)
             col.label(text="Restart Blender to finish the update", icon="ERROR")
             return
         col.prop(s, "models_dir", text="Models")
@@ -189,9 +178,6 @@ class R5_PT_import_options(_ImportSub, bpy.types.Panel):
             col.prop(s, "region_radius")
 
 
-# ==========================================================================
-# 2. Display: what is shown
-# ==========================================================================
 class R5_PT_visibility(_Base, bpy.types.Panel):
     bl_label = "Display"
     bl_order = 1
@@ -235,9 +221,6 @@ class R5_PT_models(_Sub, bpy.types.Panel):
         col.label(text="its Material tab edits them all")
 
 
-# ==========================================================================
-# 3. Regions / POI
-# ==========================================================================
 class R5_PT_regions(_Base, bpy.types.Panel):
     bl_label = "Regions / POI"
     bl_order = 2
@@ -289,9 +272,6 @@ class R5_PT_regions_more(_Sub, bpy.types.Panel):
         col.prop(s, "poi_default_radius")
 
 
-# ==========================================================================
-# 4. Performance: LODs, unloading, scene tools
-# ==========================================================================
 class R5_PT_lod(_Base, bpy.types.Panel):
     bl_label = "Performance (LOD & culling)"
     bl_order = 3
@@ -337,7 +317,7 @@ class _LodSub(_Sub):
 class R5_PT_lod_levels(_LodSub, bpy.types.Panel):
     bl_label = "Levels of detail"
     bl_idname = "R5_PT_lod_levels"
-    bl_options = set()           # open: the settings used most
+    bl_options = set()
 
     def draw(self, context):
         s = _settings(context)
@@ -408,9 +388,6 @@ class R5_PT_optimize(_Sub, bpy.types.Panel):
         box.label(text=f"LOD0 triangles (unique): {_num(tris)}")
 
 
-# ==========================================================================
-# 5. Sky (City lights: lights.py, bl_order 5)
-# ==========================================================================
 class R5_PT_sky(_Base, bpy.types.Panel):
     bl_label = "Sky"
     bl_order = 4
@@ -434,6 +411,8 @@ class R5_PT_sky(_Base, bpy.types.Panel):
                 col.prop(s, "sky_cubemap_y_up")
                 col.prop(s, "sky_panorama_width")
         col.prop(s, "sky_strength")
+        if context.scene.get("r5_sky_fog"):
+            col.prop(s, "skybox_fog")
         row = col.row()
         row.scale_y = 1.2
         row.operator("r5.setup_sky", icon="WORLD_DATA")
@@ -463,7 +442,6 @@ class R5_PT_sky_sun(_SkySub, bpy.types.Panel):
         col.enabled = s.sky_add_sun or s.sky_mode == "PROCEDURAL"
         if s.map_sun_json:
             col.prop(s, "sky_use_map_sun")
-        # always editable: moving them switches to a manual sun (they start from the map's sun)
         col.prop(s, "sky_sun_elevation")
         col.prop(s, "sky_sun_rotation")
         col.prop(s, "sky_sun_strength")
@@ -524,9 +502,6 @@ class R5_PT_sky_fog(_SkySub, bpy.types.Panel):
         col.prop(s, "sky_fog_distance")
 
 
-# ==========================================================================
-# 6. Animation
-# ==========================================================================
 class R5_PT_motion(_Base, bpy.types.Panel):
     """Moving props and animated materials, switched on after loading (they cost time on every frame)."""
     bl_label = "Animation"
@@ -591,9 +566,6 @@ class R5_PT_motion_wind(_Sub, bpy.types.Panel):
         col.prop(s, "wind_strength")
 
 
-# ==========================================================================
-# 7. Camera & Render
-# ==========================================================================
 class R5_PT_render(_Base, bpy.types.Panel):
     bl_label = "Camera & Render"
     bl_order = 8

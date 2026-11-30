@@ -1,35 +1,13 @@
-"""Geometry Nodes instancing: ONE object per unique model.
-
-Each model = a point cloud (one point per prop, attributes apx_rot / apx_scale) plus a shared
-Geometry Nodes modifier that, for every point:
-  - picks the LOD from the distance to the probe (APX_LOD_Probe),
-  - hides the prop when it is OUTSIDE THE FIELD OF VIEW (frustum culling),
-  - hides the prop when it is TOO SMALL ON SCREEN (small far-away objects),
-  - hides the prop beyond the culling distance (optional),
-  - hides the prop OUTSIDE THE ACTIVE REGION (APX_Region disc mesh, see regions.py).
-
-The probe is an empty that the timer moves onto the 3D view (or the camera):
-  location = eye, rotation = view orientation (looking down -Z),
-  scale    = (tan(fov_x/2), tan(fov_y/2), mode) with mode: 1 = frustum + screen size,
-             0.5 = screen size only (render), 0 = nothing (orthographic view).
-Everything is computed by Blender (C++), nothing per prop in Python.
-"""
-
 import bpy
 import numpy as np
 
 GROUP = "APX_Instancer"
-GROUP_VERSION = 8          # 5: region = disc mesh (several POIs); 6: LOD cross-fade ("Fade Width", r5_fade)
-                           # 7: final render values ("R ..." sockets, Is Viewport / Active Camera)
-                           # 8: "Keep Size": props larger than this are never hidden by their size on screen
+GROUP_VERSION = 8
 MAX_LEVELS = 5
 PROBE = "APX_LOD_Probe"
-FADE_ATTR = "r5_fade"      # instance attribute read by the LOD fade shader mask (motion.py)
+FADE_ATTR = "r5_fade"
 
 
-# --------------------------------------------------------------------------
-# Node group
-# --------------------------------------------------------------------------
 def _sock(ng, name, kind, in_out="INPUT", default=None):
     s = ng.interface.new_socket(name, in_out=in_out, socket_type=kind)
     if default is not None and hasattr(s, "default_value"):
@@ -46,7 +24,6 @@ def get_group():
     ng["apx_ver"] = GROUP_VERSION
     _build(ng)
     if old is not None:
-        # Upgrade from an older version: swap the group in every modifier
         for o in bpy.data.objects:
             for m in o.modifiers:
                 if m.type == "NODES" and m.node_group == old:
@@ -75,10 +52,7 @@ def _build(ng):
     _sock(ng, "Frustum Margin", "NodeSocketFloat", default=1.5)
     _sock(ng, "Min Screen", "NodeSocketFloat", default=0.0)
     _sock(ng, "Region", "NodeSocketObject")
-    _sock(ng, "Fade Width", "NodeSocketFloat", default=0.0)     # LOD cross-fade band (fraction of each distance)
-    # Final render values (7). They are set beforehand from the main thread: nothing is changed during a render
-    # (changing the modifiers from the render handlers crashed animation renders while the interface redrew).
-    # R Camera: the probe is the scene's active camera (LOD from the camera on every frame).
+    _sock(ng, "Fade Width", "NodeSocketFloat", default=0.0)
     _sock(ng, "R Use LOD", "NodeSocketBool", default=False)
     _sock(ng, "R Forced", "NodeSocketInt", default=0)
     _sock(ng, "R Min Screen", "NodeSocketFloat", default=0.0)
@@ -87,7 +61,7 @@ def _build(ng):
     _sock(ng, "R TanX", "NodeSocketFloat", default=1.0)
     _sock(ng, "R TanY", "NodeSocketFloat", default=1.0)
     _sock(ng, "R Mode", "NodeSocketFloat", default=0.5)
-    _sock(ng, "Keep Size", "NodeSocketFloat", default=1e9)    # (8) radius x scale above which the size is ignored
+    _sock(ng, "Keep Size", "NodeSocketFloat", default=1e9)
 
     N, L = ng.nodes, ng.links
     gi = N.new("NodeGroupInput"); gi.location = (-2600, 0)
@@ -98,7 +72,6 @@ def _build(ng):
         L.new(a, b)
 
     def math(op, a, b=None, *rest):
-        # math(op, a, b, loc) or math(op, a, b, c, loc) for MULTIPLY_ADD
         c, loc = (rest if len(rest) == 2 else (None, rest[0] if rest else (0, 0)))
         n = N.new("ShaderNodeMath"); n.operation = op; n.location = loc
         for idx, v in ((0, a), (1, b), (2, c)):
@@ -126,12 +99,10 @@ def _build(ng):
             link(b, n.inputs[1])
         return n.outputs[0]
 
-    # --- viewport / final render --------------------------------------------
     isv = N.new("GeometryNodeIsViewport"); isv.location = (-2600, 900)
     rendering = boolean("NOT", isv.outputs[0], None, (-2450, 900))
 
     def pick(kind, viewport, render, loc):
-        """Switch on 'final render': viewport value / render value."""
         n = N.new("GeometryNodeSwitch"); n.input_type = kind; n.location = loc
         link(rendering, n.inputs[0]); link(viewport, n.inputs[1]); link(render, n.inputs[2])
         return n.outputs[0]
@@ -143,7 +114,6 @@ def _build(ng):
     G["Fade Width"] = pick("FLOAT", G0["Fade Width"], G0["R Fade Width"], (-2300, 820))
     use_cam = boolean("AND", rendering, G0["R Camera"], (-2300, 760))
 
-    # --- probe (the viewport's probe empty, or the active camera at render) -----
     oi = N.new("GeometryNodeObjectInfo"); oi.location = (-2200, 300)
     oi.transform_space = "RELATIVE"
     link(G["Probe"], oi.inputs["Object"])
@@ -172,16 +142,11 @@ def _build(ng):
     tany = pick_cam("FLOAT", psc.outputs[1], G0["R TanY"], (-1650, 480))
     mode = pick_cam("FLOAT", psc.outputs[2], G0["R Mode"], (-1650, 540))
 
-    # Prop size = model radius x point scale
     scl = N.new("GeometryNodeInputNamedAttribute"); scl.data_type = "FLOAT"; scl.location = (-2000, -300)
     scl.inputs["Name"].default_value = "apx_scale"
     size = math("MULTIPLY", G["Radius"], scl.outputs[0], (-1800, -300))
     size15 = math("MULTIPLY", size, 1.5, (-1600, -300))
 
-    # --- LOD by distance -----------------------------------------------------
-    # Continuous level: sum over the thresholds of clamp((d - D(1 - w)) / (2 w D)). With w = 0 it is the usual
-    # step (d >= D); with w > 0 the integer part is the current LOD and the fraction the progress of the
-    # cross-fade to the next one (the prop is then drawn in both LODs, see the shader mask in motion.py).
     d = math("MULTIPLY", dist, G["Dist Scale"], (-1400, 250))
     w = G["Fade Width"]
     one_minus_w = math("SUBTRACT", 1.0, w, (-1400, 1100))
@@ -204,7 +169,6 @@ def _build(ng):
     frac = math("SUBTRACT", level_f, level, (-450, 250))
     fading = compare("GREATER_THAN", frac, 1e-3, (-350, 300))
 
-    # --- field of view (frustum) ---------------------------------------------
     inv = N.new("FunctionNodeInvertRotation"); inv.location = (-1600, 600)
     link(eye_rot, inv.inputs[0])
     rv = N.new("FunctionNodeRotateVector"); rv.location = (-1400, 600)
@@ -226,7 +190,6 @@ def _build(ng):
     fr_on = boolean("AND", G["Use Frustum"], compare("GREATER_THAN", mode, 0.75, (-600, 1000)), (-450, 1000))
     fr_fail = boolean("NIMPLY", fr_on, infr, (-150, 900))
 
-    # --- size on screen: radius / (distance * tan(fov_y/2)) ------------------
     denom = math("MAXIMUM", math("MULTIPLY", dist, tany, (-1000, -450)), 1e-4, (-850, -450))
     screen = math("DIVIDE", size, denom, (-700, -450))
     small = compare("LESS_THAN", screen, G["Min Screen"], (-550, -450))
@@ -235,14 +198,12 @@ def _build(ng):
     big = compare("GREATER_EQUAL", size, G["Keep Size"], (-550, -650))
     sc_fail = boolean("NIMPLY", sc_fail, big, (-300, -550))
 
-    # --- distance culling ------------------------------------------------------
     far = compare("GREATER_EQUAL", d, G["Cull"], (-700, -750))
     far_fail = boolean("AND", far, G["Use Cull"], (-550, -750))
 
     any_fail = boolean("OR", boolean("OR", fr_fail, sc_fail, (-250, -300)), far_fail, (-100, -300))
-    culled = boolean("AND", any_fail, G["Use LOD"], (50, -300))   # LOD disabled = everything visible
+    culled = boolean("AND", any_fail, G["Use LOD"], (50, -300))
 
-    # --- active region (XY disc), independent from the LOD switch -------------
     region_fail = _region_fail_nodes(N, L, G["Region"], pos.outputs[0], (-700, -1000))
     culled = boolean("OR", culled, region_fail, (150, -400))
 
@@ -259,8 +220,6 @@ def _build(ng):
         incoming = boolean("AND", nxt, fading, (330, y - 60))
         shown = boolean("OR", eq, incoming, (400, y - 30))
         sel = boolean("NIMPLY", shown, culled, (400, y))
-        # "r5_fade" on the instances: 0 = opaque, +f = leaving LOD (drawn where noise >= f), -f = arriving LOD
-        # (drawn where noise < f): the two LODs share the pixels, so the prop never looks see-through
         sign = math("MULTIPLY_ADD", eq, 2.0, -1.0, (330, y + 60))
         fade_v = math("MULTIPLY", sign, frac, (420, y + 60))
         store = N.new("GeometryNodeStoreNamedAttribute"); store.location = (500, y + 120)
@@ -283,16 +242,12 @@ def _build(ng):
 
 
 def _region_fail_nodes(N, L, region_socket, position, loc):
-    """True when the point is outside the active region.
-    Region object (regions.py): a mesh with one flat disc per shown POI, empty = whole map. A vertical ray
-    through the point tells whether it is inside one of the discs (any number of POIs, any radius)."""
     x, y = loc
     oi = N.new("GeometryNodeObjectInfo"); oi.location = (x - 600, y)
     oi.transform_space = "RELATIVE"
     L.new(region_socket, oi.inputs["Object"])
     size = N.new("GeometryNodeAttributeDomainSize"); size.location = (x - 300, y - 250)
     L.new(oi.outputs["Geometry"], size.inputs["Geometry"])
-    # float compare: the first two inputs are A / B in every version (5.3 dropped the per-type sockets)
     on = N.new("FunctionNodeCompare"); on.data_type = "FLOAT"; on.operation = "GREATER_THAN"
     on.location = (x - 50, y - 250)
     L.new(size.outputs["Face Count"], on.inputs[0]); on.inputs[1].default_value = 0.5
@@ -322,8 +277,6 @@ _MISSING = object()
 
 
 def mod_get(mod, ident, default=None):
-    """Value of a Geometry Nodes modifier input.
-    Blender <= 5.2: mod["Socket_N"] (ID property). Blender 5.3+: mod.properties.inputs.Socket_N.value."""
     props = getattr(mod, "properties", None)
     if props is not None and hasattr(props, "inputs"):
         it = getattr(props.inputs, ident, None)
@@ -335,7 +288,6 @@ def mod_get(mod, ident, default=None):
 
 
 def mod_set(mod, ident, value):
-    """Set a Geometry Nodes modifier input (see mod_get). Returns True when the value changed."""
     props = getattr(mod, "properties", None)
     if props is not None and hasattr(props, "inputs"):
         it = getattr(props.inputs, ident, None)
@@ -351,9 +303,6 @@ def mod_set(mod, ident, value):
     return False
 
 
-# --------------------------------------------------------------------------
-# Probe
-# --------------------------------------------------------------------------
 def get_probe(scene):
     p = bpy.data.objects.get(PROBE)
     if p is None:
@@ -370,7 +319,6 @@ def get_probe(scene):
 
 
 def set_probe(scene, eye, quat=None, tanx=None, tany=None, mode=None):
-    """Move the probe. mode: 1 = frustum + screen size, 0.5 = screen size only, 0 = none."""
     p = get_probe(scene)
     if p.rotation_mode != "QUATERNION":
         p.rotation_mode = "QUATERNION"
@@ -388,12 +336,7 @@ def move_probe(scene, eye):
     set_probe(scene, eye)
 
 
-# --------------------------------------------------------------------------
-# Object creation
-# --------------------------------------------------------------------------
 def create_instancer(key, lods, placements_xf, collection, scene, sky=False):
-    """placements_xf: list of (loc(3), euler_xyz(3), scale) in Blender space.
-    sky: 3D skybox props (always LOD0, never culled nor hidden by the regions, see apply_settings)."""
     from .regions import get_region
     n = len(placements_xf)
     loc = np.array([p[0] for p in placements_xf], dtype=np.float32).reshape(-1, 3)
@@ -432,9 +375,6 @@ def create_instancer(key, lods, placements_xf, collection, scene, sky=False):
 
 
 def link_model_materials(obj, lods=None):
-    """Give the instancer (a point cloud: one object for every copy of a model) the materials of its model, so
-    that selecting it shows them in the Material tab. They are the model's own materials: editing one changes
-    every copy. The points have no faces, so these slots do not change what is drawn."""
     if lods is None:
         mod = next((m for m in obj.modifiers if m.type == "NODES" and m.node_group
                     and m.node_group.name.startswith(GROUP)), None)
@@ -461,8 +401,6 @@ def link_model_materials(obj, lods=None):
 
 
 def instancer_objects(scene):
-    """The instancers of the scene. The collections of the Empties mode props (lod_system.PROPS_TAG, up to
-    433,000 empties) are skipped: this runs after every LOD update."""
     from .lod_system import PROPS_TAG
     out, seen = [], set()
     stack = [scene.collection]
@@ -485,9 +423,6 @@ def viewport_fade(s):
 
 
 def render_values(scene, viewport):
-    """The "R ..." inputs: what the final render uses (Render panel, 'At render time'). viewport: the viewport
-    values of the same modifier ("Use LOD", "Forced", "Min Screen", "Fade Width") for 'Keep the viewport state'.
-    Computed from the main thread whenever a setting or the camera changes, never during the render."""
     s = scene.r5_settings
     out = {"R Use LOD": False, "R Forced": 0, "R Min Screen": 0.0, "R Fade Width": 0.0, "R Camera": False,
            "R TanX": 1.0, "R TanY": 1.0, "R Mode": 0.5}
@@ -507,8 +442,6 @@ def render_values(scene, viewport):
 
 
 def apply_settings(scene, force_level=None, min_screen=None, fade=None):
-    """Push the scene's LOD / culling settings into every modifier (viewport and final render values).
-    fade: LOD cross-fade band (None = the viewport setting, see viewport_fade)."""
     from ..importer import library
     from .regions import get_region
     s = scene.r5_settings

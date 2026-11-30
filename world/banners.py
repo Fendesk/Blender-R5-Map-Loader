@@ -1,12 +1,3 @@
-"""Player banners on the flex screens of the maps (survival_modular_flexscreens_04: the tall double-sided screens
-hanging in E-District, Olympus, World's Edge and Storm Point, which show the champions' banners in game).
-
-The exports only have the plastic texture of the screen: the banners are chosen in the panel (one image or
-several, given out at random, one per screen). The screen model gets an object-level material (its mesh and
-its own material are untouched; *Remove* gives them back). The image is placed from the screen's own shape
-(width x height of the model), not from its UVs, filling the screen without stretching, readable from both sides.
-"""
-
 import os
 import re
 
@@ -17,7 +8,6 @@ from bpy_extras.io_utils import ImportHelper
 
 from ..formats.castfile import _sock
 
-# the screens (not their frames / stands): survival_modular_flexscreens_04__LOD0, ...__LOD1 (generated LODs)
 SCREEN_RX = re.compile(r"^(.*flex_?screens?_\d+[a-z]?)__LOD\d+$", re.I)
 NOT_SCREEN_RX = re.compile(r"frame|stand|base|bracket|mount", re.I)
 TAG = "r5_banner"
@@ -25,7 +15,6 @@ _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp", ".tif", ".tiff",
 
 
 def screen_collections():
-    """{model key: [LOD collections]}"""
     out = {}
     for c in bpy.data.collections:
         m = SCREEN_RX.match(c.name)
@@ -38,8 +27,6 @@ _COUNT = {}
 
 
 def screen_count(scene):
-    """Flex screens placed in the scene. The panel asks on every redraw: the count is kept until objects or
-    collections are added / removed (a loop over 433,000 empties took 0.3 s)."""
     sig = (scene.as_pointer(), len(bpy.data.objects), len(bpy.data.collections), len(bpy.data.meshes))
     if _COUNT.get("sig") == sig:
         return _COUNT["n"]
@@ -71,7 +58,6 @@ def _images(st):
 
 
 def _screen_box(cols):
-    """(width axis index, x0, x1, z0, z1) of the screen model, from the first mesh of its LOD0."""
     for c in sorted(cols, key=lambda c: c.name):
         for o in c.all_objects:
             if o.type == "MESH" and len(o.data.vertices):
@@ -118,12 +104,11 @@ def _material(key, box, images, st):
     other = "YX"[ax]
     u = op("MULTIPLY_ADD", sep.outputs[axis], 1.0 / w, -a0 / w, (-800, 150))
     v = op("MULTIPLY_ADD", sep.outputs["Z"], 1.0 / h, -z0 / h, (-800, 0))
-    # the face looking towards +other is seen mirrored: its u is flipped (readable from both sides)
     back = op("GREATER_THAN", nsep.outputs[other], 0.0, loc=(-800, -150))
     if ax == 1:
         back = op("SUBTRACT", 1.0, back, loc=(-650, -250))
-    flip = op("MULTIPLY_ADD", u, -2.0, 1.0, (-650, 250))              # 1 - 2u
-    u = op("MULTIPLY_ADD", flip, back, u, (-500, 200))                # u + back * (1 - 2u)
+    flip = op("MULTIPLY_ADD", u, -2.0, 1.0, (-650, 250))
+    u = op("MULTIPLY_ADD", flip, back, u, (-500, 200))
     sa = w / h
     cols = []
     for i, img in enumerate(images):
@@ -132,9 +117,9 @@ def _material(key, box, images, st):
         ku, kv = 1.0, 1.0
         if st.fit == "FILL":
             if ia > sa:
-                ku = sa / ia          # wider than the screen: the sides are cut
+                ku = sa / ia
             else:
-                kv = ia / sa          # taller: top and bottom are cut
+                kv = ia / sa
         y = 300 - 320 * i
         uu = op("MULTIPLY_ADD", u, ku, 0.5 - 0.5 * ku, (-300, y))
         vv = op("MULTIPLY_ADD", v, kv, 0.5 - 0.5 * kv, (-300, y - 120))
@@ -146,8 +131,6 @@ def _material(key, box, images, st):
         cols.append(t.outputs["Color"])
     col = cols[0]
     if len(cols) > 1:
-        # random from the screen's position, not Object Info > Random: that one changes with the LOD (each LOD is
-        # another object), and the banner changed when the camera moved closer
         info = N.new("ShaderNodeObjectInfo"); info.location = (-100, 500)
         wn = N.new("ShaderNodeTexWhiteNoise"); wn.noise_dimensions = "3D"; wn.location = (60, 500)
         L.new(info.outputs["Location"], wn.inputs["Vector"])
@@ -186,7 +169,6 @@ def clear(scene=None):
 
 
 def apply(scene):
-    """Banners on every flex screen of the file. Returns (screen models, screens)."""
     st = scene.r5_banners
     clear(scene)
     images = _images(st)
@@ -270,7 +252,7 @@ class R5_OT_banner_add(bpy.types.Operator, ImportHelper):
             if not os.path.isfile(p) or os.path.splitext(p)[1].lower() not in _IMAGE_EXT or p in have:
                 continue
             it = st.images.add()
-            it["filepath"] = p                  # (no update per image: applied once below)
+            it["filepath"] = p
             added += 1
         st["active"] = max(0, len(st.images) - 1)
         models, n = apply(context.scene)
@@ -320,7 +302,7 @@ class R5_PT_banners(bpy.types.Panel):
     bl_category = "R5 Map Loader"
     bl_label = "Player banners"
     bl_idname = "R5_PT_banners"
-    bl_order = 6                 # below City lights, above Animation (ui.py)
+    bl_order = 6
     bl_options = {"DEFAULT_CLOSED"}
 
     @classmethod

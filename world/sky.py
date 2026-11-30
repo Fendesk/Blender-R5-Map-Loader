@@ -1,21 +1,3 @@
-"""Sky / skybox for the map.
-
-What the game data gives us: in R5Reloaded VPKs, the entities that define the sky and the sun
-(light_environment, sky_camera...) are in <map>_env.ent, which is LZHAM-compressed, and the BSP
-lumps are compressed too. When an uncompressed env .ent is provided, its light_environment is
-used for the sun direction and color. Sky sources:
-  - PROCEDURAL: Blender's physical sky (Nishita) + a sun lamp,
-  - IMAGE: an equirectangular panorama / HDRI,
-  - CUBEMAP: 6 face images (e.g. a sky cubemap exported with RSX: name_000..name_005,
-    or px/nx/py/ny/pz/nz, right/left/up/down/front/back) converted to a panorama,
-  - DOME: the in-game sky dome texture (square image, round sky, zenith in the centre, horizon on
-    the circle), mapped live with shader nodes (EEVEE and Cycles).
-
-On top of an image sky: an optional physical atmosphere layer (air / dust / ozone densities of
-Blender's Nishita sky, strongest near the horizon) and an optional volumetric fog (world volume).
-The sun lamp has its own colour. Value changes are applied live, without rebuilding the world.
-"""
-
 import json
 import math
 import re
@@ -30,8 +12,6 @@ SUN = "R5_Sun"
 PANO = "R5_Sky_Panorama"
 DEFAULT_SUN_COLOR = (1.0, 0.96, 0.9)
 
-# Mean radiance of the upper hemisphere of Blender's Nishita sky (air = dust = ozone = 1, altitude 500 m),
-# measured per sun elevation (degrees). Used to bring the atmosphere layer to the brightness of the image.
 _NISHITA_BASE = ((-10, 0.3), (5, 1.51), (15, 2.55), (35, 2.94), (60, 3.14), (85, 3.64), (90, 3.7))
 
 
@@ -50,11 +30,7 @@ def _to_linear(c):
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-# --------------------------------------------------------------------------
-# Sun
-# --------------------------------------------------------------------------
 def sun_from_entities(sun_ent):
-    """light_environment -> (elevation, azimuth, color) in radians, or None."""
     if not sun_ent:
         return None
     ang = [float(v) for v in sun_ent.get("angles", "0 0 0").split()[:3]] + [0, 0, 0]
@@ -69,7 +45,6 @@ def sun_from_entities(sun_ent):
             col = tuple(c / mx for c in rgb)
         except ValueError:
             pass
-    # Source: pitch is negative when the light points down
     return math.radians(-pitch if pitch < 0 else pitch), math.radians(yaw + 180.0), col
 
 
@@ -83,7 +58,6 @@ def _map_sun(s):
 
 
 def sun_angles(s):
-    """(elevation, azimuth) in radians: the map's light_environment when available and wanted."""
     if s.sky_use_map_sun:
         got = _map_sun(s)
         if got:
@@ -110,14 +84,10 @@ def _sun(scene, s):
     sun.data.energy = s.sky_sun_strength
     sun.data.color = tuple(s.sky_sun_color)
     sun.data.angle = math.radians(0.6)
-    # A sun lamp shines along its local -Z: tilt it down from the zenith
     sun.rotation_euler = Euler((math.radians(90.0) - elev, 0.0, azim + math.radians(90.0)), "XYZ")
     return sun
 
 
-# --------------------------------------------------------------------------
-# World building blocks
-# --------------------------------------------------------------------------
 def _world(scene):
     w = bpy.data.worlds.get(WORLD) or bpy.data.worlds.new(WORLD)
     w.use_nodes = True
@@ -133,8 +103,6 @@ def _world(scene):
 
 def _set_nishita(node, s, sun_disc):
     elev, azim = sun_angles(s)
-    # Blender 5.0+ renamed NISHITA to SINGLE_SCATTERING (same model, keeps the brightness calibration
-    # of _NISHITA_BASE) and dust_density to aerosol_density.
     types = {e.identifier for e in node.bl_rna.properties["sky_type"].enum_items}
     sky_type = "NISHITA" if "NISHITA" in types else "SINGLE_SCATTERING"
     values = (("sky_type", sky_type), ("sun_elevation", elev), ("sun_rotation", azim), ("altitude", 500.0),
@@ -167,7 +135,6 @@ def _mix_rgba(nt, factor, a, b, loc, name=""):
 
 
 def _atmosphere(nt, color, s, mean_lum):
-    """Physical sky (air / dust / ozone) blended over the image, strongest towards the horizon."""
     N, L = nt.nodes, nt.links
     sky = N.new("ShaderNodeTexSky"); sky.name = "R5_Atmo_Sky"; sky.location = (500, -400)
     _set_nishita(sky, s, sun_disc=False)
@@ -203,7 +170,6 @@ FOG_VERSION = 4
 
 
 def _fog_bounds(scene):
-    """Box around the map geometry / props (meters), with some margin and height for the haze."""
     lo = hi = None
     for o in scene.objects:
         if not (o.get("apx_world_tile") or "apx_gn" in o) or o.type != "MESH" or o.get("apx_sky"):
@@ -230,8 +196,6 @@ def _remove_fog():
 
 
 def _fog_material(scene):
-    """Height fog: dense near the ground, thinning out with height (halved every *Thickness* metres), broken
-    into slowly drifting patches by a noise, faded out at the sides and top of its box (no visible wall)."""
     mat = bpy.data.materials.get(FOG)
     if mat is not None and mat.get("r5_fog_ver") == FOG_VERSION and mat.node_tree:
         return mat
@@ -269,17 +233,14 @@ def _fog_material(scene):
     geo = N.new("ShaderNodeNewGeometry"); geo.location = (-1600, 0)
     sep = N.new("ShaderNodeSeparateXYZ"); sep.location = (-1400, 200)
     L.new(geo.outputs["Position"], sep.inputs[0])
-    # height: 0.5 ^ (max(z - base, 0) / thickness)
     base, thick = val("R5_Fog_Base", -1400, 450), val("R5_Fog_Thickness", -1400, 350, 60.0)
     h = op("SUBTRACT", sep.outputs["Z"], base, -1200, 450)
     h = op("MAXIMUM", h, 0.0, -1050, 450)
     h = op("DIVIDE", h, thick, -900, 450)
     hf = op("POWER", 0.5, h, -750, 450)
-    # above the layer the fog does not vanish: it keeps "Above the layer" x the base density (as in game)
     floor = val("R5_Fog_Floor", -750, 600, 0.15)
     hf = op("MULTIPLY", hf, op("SUBTRACT", 1.0, floor, -600, 600), -600, 450)
     hf = op("ADD", hf, floor, -450, 450)
-    # patches: 4D noise of the world position, carried by the wind
     t = val("R5_Fog_Time", -1600, -400)
     wind = val("R5_Fog_Wind", -1600, -500, 1.5)
     size = val("R5_Fog_Size", -1600, -600, 120.0)
@@ -295,7 +256,7 @@ def _fog_material(scene):
     cs = N.new("ShaderNodeCombineXYZ"); cs.location = (-1000, -550)
     for k in ("X", "Y"):
         L.new(size, cs.inputs[k])
-    L.new(op("MULTIPLY", size, 0.45, -1150, -650), cs.inputs["Z"])      # flatter patches, like real mist
+    L.new(op("MULTIPLY", size, 0.45, -1150, -650), cs.inputs["Z"])
     L.new(cs.outputs[0], div.inputs[1])
     nz = N.new("ShaderNodeTexNoise"); nz.location = (-600, -300); nz.name = "R5_Fog_Noise"
     nz.noise_dimensions = "4D"
@@ -309,13 +270,11 @@ def _fog_material(scene):
     mr.inputs["From Max"].default_value = 0.68
     L.new(nz.outputs["Fac"], mr.inputs["Value"])
     patch = val("R5_Fog_Patch", -400, -550, 0.5)
-    # noise factor: 1 - patch + 2 * patch * n  (mean 1: the overall density stays the same)
     nf = op("MULTIPLY", mr.outputs["Result"], 2.0, -200, -300)
     nf = op("SUBTRACT", nf, 1.0, -50, -300)
     nf = op("MULTIPLY", nf, patch, 100, -300)
     nf = op("ADD", nf, 1.0, 250, -300)
     nf = op("MAXIMUM", nf, 0.0, 400, -300)
-    # soft borders of the box: no visible wall where the fog ends
     edge = None
     for i, (k, lo_n, hi_n) in enumerate((("X", "R5_Fog_X0", "R5_Fog_X1"), ("Y", "R5_Fog_Y0", "R5_Fog_Y1"))):
         lo_v, hi_v = val(lo_n, -1400, -800 - 200 * i), val(hi_n, -1400, -880 - 200 * i)
@@ -331,8 +290,6 @@ def _fog_material(scene):
     dens = op("MULTIPLY", dens, nf, 750, 150)
     dens = op("MULTIPLY", dens, edge, 900, 0)
     L.new(dens, vol.inputs["Density"])
-    # self-lit: the fog tends towards its colour x glow by itself (emission = density x colour x glow), as the
-    # game's fog colour does, whatever the lighting (the night fog of E-District)
     L.new(op("MULTIPLY", dens, val("R5_Fog_Glow", 900, -200), 1050, -200), vol.inputs["Emission Strength"])
     mat["r5_fog_ver"] = FOG_VERSION
     if hasattr(mat, "cycles"):
@@ -344,8 +301,6 @@ def _fog_material(scene):
 
 
 def _fog_object(scene, s):
-    """Volumetric height fog in a volume box around the map. A world volume would be infinite: EEVEE then
-    absorbs the whole sky and the sun (black image)."""
     ob = bpy.data.objects.get(FOG)
     if not s.sky_fog:
         if ob is not None:
@@ -353,7 +308,7 @@ def _fog_object(scene, s):
         return None
     if not scene.get("r5_fog_init"):
         scene["r5_fog_init"] = True
-        fog_from_map(scene)              # first time on: the map's own fog, when the export has it
+        fog_from_map(scene)
     (x0, y0, z0), (x1, y1, z1) = _fog_bounds(scene)
     box = (x0, y0, z0, x1, y1, z1)
     if ob is None:
@@ -417,7 +372,6 @@ def _fog_range(scene, s):
     ee = getattr(scene, "eevee", None)
     if ee is None:
         return
-    # volume shadows: the sun makes light shafts through the fog, and the fog is dark in the shade
     for attr, v in (("volumetric_end", s.sky_fog_distance), ("use_volumetric_shadows", True)):
         if hasattr(ee, attr):
             try:
@@ -426,13 +380,10 @@ def _fog_range(scene, s):
                 pass
 
 
-# ---- the map's own fog (env_fog_controller) ----
 _FOG_SKIP_RE = re.compile(r"podium|drop|skydive|interior|inside|phaserunner|bunker|cave|tunnel")
 
 
 def pick_map_fog(controllers, volumes):
-    """The fog the player sees over the map: the env_fog_controller of the fog_volume with the lowest priority
-    (the big one), never the drop ship / skydive / victory podium / interior fogs."""
     by_name = {c.get("targetname", ""): c for c in controllers}
     cands = []
     for v in volumes:
@@ -459,7 +410,6 @@ def _floats(text, n, default):
 
 
 def map_fog_record(kv, unit, offset_z):
-    """Game fog parameters converted to meters (Blender Z), for fog_from_map."""
     def f(k, d=0.0):
         try:
             return float(kv.get(k, d))
@@ -474,15 +424,10 @@ def map_fog_record(kv, unit, offset_z):
             "half_top": max(f("foghalfdisttop", 2000.0), 1.0) * unit,
             "start": max(f("fogdistoffset"), 0.0) * unit,
             "color": [0.92 * c / m for c in lin],
-            # brightness of the game's fog colour (colour x colour strength), relative to "color"
             "glow": m * max(0.0, f("fogcolorstrength", 1.0)) / 0.92}
 
 
 def fog_from_map(scene):
-    """Density, colour, height and thickness from the map's fog. Returns False without map fog.
-    The game fog is a screen effect that stops at its *fogdensity* (40% on E-District); a real volume keeps
-    thickening with distance, so the density is matched to the game at the distance across the map, at the
-    height where the fog is densest."""
     import json
     raw = scene.get("r5_map_fog")
     if not raw:
@@ -497,17 +442,15 @@ def fog_from_map(scene):
     span = max(500.0, min(3000.0, 0.5 * math.hypot(x1 - x0, y1 - y0)))
     zb, zt, hb, ht = fog["z_bottom"], fog["z_top"], fog["half_bottom"], fog["half_top"]
     if zb > zt:
-        zb, zt, hb, ht = zt, zb, ht, hb          # (Storm Point: "bottom" above "top")
+        zb, zt, hb, ht = zt, zb, ht, hb
 
-    def half(z):                                 # half distance at a height, interpolated as in game
+    def half(z):
         if zt - zb < 1e-3:
             return hb
         k = max(0.0, min(1.0, (z - zb) / (zt - zb)))
         return hb + (ht - hb) * k
     base = max(ground, zb) if hb < ht else ground
     hd = half(base)
-    # matched between where the game fog is nearly full (start + 3 half distances) and the distance across
-    # the map: thinner than the game up close, thicker far away
     near = max(100.0, min(1500.0, fog["start"] + 3.0 * hd))
     ref = math.sqrt(near * max(span, near))
     frac = fog["max"] * (1.0 - 2.0 ** (-max(ref - fog["start"], 0.0) / hd))
@@ -515,10 +458,9 @@ def fog_from_map(scene):
     s["sky_fog_density"] = -math.log(1.0 - frac) / ref if frac > 0 else 0.0
     s["sky_fog_glow"] = fog.get("glow", 0.0)
     if hb < ht * 0.95 and zt - zb > 1.0:
-        # the game thins its fog between its two heights, then keeps the top density
         thick, above = 0.35 * (zt - zb), hb / ht
     else:
-        thick, above = 2000.0, 1.0              # as dense higher up: an even layer
+        thick, above = 2000.0, 1.0
     s["sky_fog_thickness"] = max(10.0, min(2000.0, thick))
     s["sky_fog_above"] = max(0.0, min(1.0, above))
     s["sky_fog_base"] = base
@@ -540,7 +482,6 @@ def _finish(scene, w, nt, bg, color, mean_lum, mode):
 
 
 def _mean_luminance(img, circle=None):
-    """Mean linear luminance of an image (inside the sky disc for a dome). Cached on the image."""
     if "r5_mean" in img:
         return float(img["r5_mean"])
     w, h = img.size
@@ -563,9 +504,6 @@ def _mean_luminance(img, circle=None):
     return mean
 
 
-# --------------------------------------------------------------------------
-# Sources
-# --------------------------------------------------------------------------
 def setup_procedural(scene):
     s = scene.r5_settings
     w, nt, bg = _world(scene)
@@ -592,10 +530,7 @@ def setup_image(scene, path):
     return _setup_pano(scene, img, "IMAGE", scene.r5_settings.sky_image_rotation)
 
 
-# ---- in-game sky dome (round image: zenith in the centre, horizon on the circle) ----
 def find_dome_circle(img):
-    """Centre and radius of the sky disc in UV units: the area that differs from the corner colour.
-    Cached on the image."""
     if "r5_circle" in img:
         return tuple(img["r5_circle"])
     w, h = img.size
@@ -630,14 +565,12 @@ def is_dome_image(img):
 
 
 def setup_dome(scene, path):
-    """World shader mapping a round sky image onto the sky: view direction -> angle from the zenith
-    -> radius in the disc (equidistant / equisolid / orthographic), azimuth -> angle in the disc."""
     s = scene.r5_settings
     w, nt, bg = _world(scene)
     N, L = nt.nodes, nt.links
     img = bpy.data.images.load(path, check_existing=True)
     cx, cy, rad = find_dome_circle(img)
-    k = rad * s.sky_dome_horizon          # disc radius at the horizon (UV units)
+    k = rad * s.sky_dome_horizon
 
     def mth(op, a, b=None, loc=(0, 0)):
         n = N.new("ShaderNodeMath"); n.operation = op; n.location = loc
@@ -661,7 +594,7 @@ def setup_dome(scene, path):
     cz = N.new("ShaderNodeClamp"); cz.location = (-1000, -200)
     cz.inputs["Min"].default_value, cz.inputs["Max"].default_value = -1.0, 1.0
     L.new(z, cz.inputs["Value"])
-    theta = mth("ARCCOSINE", cz.outputs[0], loc=(-850, -200))            # 0 = zenith, pi/2 = horizon
+    theta = mth("ARCCOSINE", cz.outputs[0], loc=(-850, -200))
     half_pi = math.pi / 2
     if s.sky_dome_projection == "EQUISOLID":
         r = mth("MULTIPLY", mth("SINE", mth("MULTIPLY", theta, 0.5, (-700, -200)), loc=(-550, -200)),
@@ -671,9 +604,8 @@ def setup_dome(scene, path):
         below = mth("DIVIDE", mth("MAXIMUM", mth("SUBTRACT", theta, half_pi, (-700, -300)), 0.0,
                                   (-550, -300)), half_pi, (-400, -300))
         r = mth("MULTIPLY", mth("ADD", above, below, (-300, -200)), k, (-200, -200))
-    else:   # EQUIDISTANT
+    else:
         r = mth("MULTIPLY", theta, k / half_pi, (-550, -200))
-    # azimuth: unit horizontal direction
     ln = mth("SQRT", mth("ADD", mth("MULTIPLY", x, x, (-1000, 200)), mth("MULTIPLY", y, y, (-1000, 100)),
                          (-850, 150)), loc=(-700, 150))
     ln = mth("MAXIMUM", ln, 1e-6, (-550, 150))
@@ -690,16 +622,14 @@ def setup_dome(scene, path):
     tex.extension = "EXTEND"
     tex.interpolation = "Linear"
     L.new(cmb.outputs[0], tex.inputs["Vector"])
-    # Outside the disc (below the horizon): the image's background colour, not the stretched border
     outside = mth("GREATER_THAN", r, rad * 0.995, (200, -100))
     fill = list(img.get("r5_fill", (0.5, 0.5, 0.5)))[:3]
-    if not img.is_float:   # 8-bit pixels are sRGB encoded, the node colour is linear
+    if not img.is_float:
         fill = [_to_linear(c) for c in fill]
     res = _mix_rgba(nt, outside, tex.outputs["Color"], tuple(fill) + (1.0,), (650, 150))
     return _finish(scene, w, nt, bg, res, _mean_luminance(img, (cx, cy, rad)), "DOME")
 
 
-# ---- cubemap -> panorama ----
 _FACE_TAGS = (
     ("+X", ("_000", "px", "posx", "right", "_rt")),
     ("-X", ("_001", "nx", "negx", "left", "_lf")),
@@ -711,13 +641,11 @@ _FACE_TAGS = (
 
 
 def find_cube_faces(any_face_path):
-    """Find the 6 faces next to one of them. Returns {"+X": path, ...} or raises ValueError."""
     folder = os.path.dirname(any_face_path)
     stem = os.path.splitext(os.path.basename(any_face_path))[0].lower()
     ext_ok = (".png", ".jpg", ".jpeg", ".tga", ".dds", ".exr", ".hdr", ".tif", ".tiff", ".bmp", ".webp")
     files = [f for f in os.listdir(folder) if f.lower().endswith(ext_ok)]
     all_tags = sorted({t.strip("_") for _k, tags in _FACE_TAGS for t in tags}, key=len, reverse=True)
-    # common prefix = the stem without its face tag
     prefix = stem
     for t in all_tags:
         if stem.endswith(t):
@@ -743,23 +671,21 @@ def _load_rgba(path):
     px = np.empty(w * h * 4, np.float32)
     img.pixels.foreach_get(px)
     bpy.data.images.remove(img)
-    return px.reshape(h, w, 4)[::-1]          # top row first
+    return px.reshape(h, w, 4)[::-1]
 
 
 def cubemap_to_panorama(faces, width=2048, rotation_deg=0.0, y_up=True):
-    """Convert 6 cube faces (D3D/OpenGL convention) into an equirectangular image (numpy HxWx4)."""
     data = {k: _load_rgba(p) for k, p in faces.items()}
     h = width // 2
     u = (np.arange(width) + 0.5) / width
     v = (np.arange(h) + 0.5) / h
     lon = (u - 0.5) * 2 * math.pi + math.radians(rotation_deg)
-    lat = (0.5 - v) * math.pi                  # top row = +90 degrees
+    lat = (0.5 - v) * math.pi
     lon, lat = np.meshgrid(lon, lat)
-    # Blender equirect: u = atan2(y, -x) / 2pi + 0.5
     bx = -np.cos(lat) * np.cos(lon)
     by = np.cos(lat) * np.sin(lon)
     bz = np.sin(lat)
-    if y_up:   # cube faces authored Y-up (D3D / RSX texture arrays): Blender (x, y, z) -> (x, z, y)
+    if y_up:
         X, Y, Z = bx, bz, by
     else:
         X, Y, Z = bx, by, bz
@@ -800,12 +726,9 @@ def setup_cubemap(scene, any_face_path):
     img.pack()
     if "r5_mean" in img:
         del img["r5_mean"]
-    return _setup_pano(scene, img, "CUBEMAP")       # rotation already baked into the panorama
+    return _setup_pano(scene, img, "CUBEMAP")
 
 
-# --------------------------------------------------------------------------
-# Live updates
-# --------------------------------------------------------------------------
 def _current(scene):
     w = bpy.data.worlds.get(WORLD)
     if w is None or scene.world != w or not w.get("r5_sky_mode"):
@@ -814,7 +737,6 @@ def _current(scene):
 
 
 def refresh(scene):
-    """Rebuild the current sky with the current settings (structure changes)."""
     w, mode = _current(scene)
     if w is None:
         return
@@ -831,7 +753,6 @@ def refresh(scene):
 
 
 def update_live(scene):
-    """Apply value changes in place (no shader rebuild); rebuild only when the structure changes."""
     s = scene.r5_settings
     w, mode = _current(scene)
     if w is None:
@@ -871,9 +792,6 @@ def _sun_if_present(scene, s):
         _sun(scene, s)
 
 
-# --------------------------------------------------------------------------
-# Operators
-# --------------------------------------------------------------------------
 class R5_OT_setup_sky(bpy.types.Operator):
     """Create the world sky (and a sun lamp) for the map"""
     bl_idname = "r5.setup_sky"
@@ -891,7 +809,6 @@ class R5_OT_setup_sky(bpy.types.Operator):
                     raise ValueError("Choose a sky image")
                 img = bpy.data.images.load(path, check_existing=True)
                 if s.sky_mode == "IMAGE" and is_dome_image(img):
-                    # square image = in-game dome texture, not a 2:1 panorama
                     s.sky_mode = "DOME"
                     self.report({"INFO"}, "Square image: used as an in-game sky dome")
                 if s.sky_mode == "DOME":

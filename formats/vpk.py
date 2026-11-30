@@ -1,11 +1,3 @@
-"""Respawn VPK reader (v2.3, R5Reloaded / Apex): lists the files and extracts the entries that
-are stored without compression (this is the case of the *_script / *_snd / *_spawn .ent files
-in R5Reloaded server VPKs). Compressed (LZHAM) entries are reported and skipped.
-
-The file to open is the directory:  vpk/englishserver_<map>.bsp.pak000_dir.vpk
-The data lives in:                  vpk/server_<map>.bsp.pak000_000.vpk
-"""
-
 import os
 import re
 import struct
@@ -20,9 +12,9 @@ class VpkEntry:
     __slots__ = ("path", "pack", "chunks")
 
     def __init__(self, path, pack, chunks):
-        self.path = path          # "maps/mp_rr_desertlands_hu_script.ent"
+        self.path = path
         self.pack = pack
-        self.chunks = chunks      # [(offset, compressed, uncompressed)]
+        self.chunks = chunks
 
     @property
     def compressed(self):
@@ -97,7 +89,6 @@ def read_entry(dir_path, entry):
 
 
 def read_ents(dir_path, kinds=("script",)):
-    """Return [(name, text)] for the requested .ent files, and the list of skipped (compressed) ones."""
     found, skipped = [], []
     for e in read_dir(dir_path):
         if not e.path.lower().endswith(".ent"):

@@ -23,7 +23,6 @@ def _vis_changed(self, context):
 
 
 def _sky_changed(self, context):
-    """Value change: applied in place (sun, atmosphere, fog, strength, rotation)."""
     from ..world import sky
     try:
         sky.update_live(context.scene)
@@ -31,11 +30,15 @@ def _sky_changed(self, context):
         print(f"[R5] sky: {exc}")
 
 
+def _skybox_fog_changed(self, context):
+    from ..importer import operators
+    operators.apply_sky_fog(context.scene)
+
+
 _SUN_SYNC = [False]
 
 
 def sync_sun_sliders(s):
-    """Copy the map's sun direction into the elevation / rotation sliders (without leaving the map sun)."""
     from ..world import sky
     import math
     got = sky._map_sun(s)
@@ -50,7 +53,6 @@ def sync_sun_sliders(s):
 
 
 def _sun_angle_changed(self, context):
-    """Moving the sun by hand leaves the map's sun (otherwise the sliders would have no effect)."""
     if not _SUN_SYNC[0] and self.sky_use_map_sun and self.map_sun_json:
         _SUN_SYNC[0] = True
         try:
@@ -67,7 +69,6 @@ def _use_map_sun_changed(self, context):
 
 
 def _sky_rebuild(self, context):
-    """Dome mapping change: the world nodes are rebuilt."""
     from ..world import sky
     try:
         sky.refresh(context.scene)
@@ -103,9 +104,7 @@ _TEX_LIMITS = [("OFF", "No limit", ""), ("4096", "4096", ""), ("2048", "2048", "
 
 
 class R5_Settings(bpy.types.PropertyGroup):
-    # (0.13: the "Import from the game" mode was removed; maps are imported from exports only)
 
-    # ---------------- Visibility ----------------
     hide_trigger: BoolProperty(name="Hide triggers", default=True, update=_vis_changed,
                                description="toolstrigger, fog volumes...")
     hide_tool: BoolProperty(name="Hide tool brushes", default=True, update=_vis_changed,
@@ -139,7 +138,6 @@ class R5_Settings(bpy.types.PropertyGroup):
                     "World's Edge with a 16 GB GPU, Material Preview: no limit = 12 s frames and driver reset, "
                     "1024 = 13.6 GB, 512 = 6.2 GB at the same speed")
 
-    # ---------------- Import ----------------
     models_dir: StringProperty(
         name="Models folder", subtype="DIR_PATH",
         description="Folder holding the exported models (RSX / Legion+: .cast, or .gltf/.glb/.fbx/.obj/.smd). "
@@ -232,7 +230,6 @@ class R5_Settings(bpy.types.PropertyGroup):
         description="Square tiles mode only (measured 62 fps in Solid with 256 m tiles vs 247 fps with a single "
                     "object)")
 
-    # ---------------- Cast ----------------
     cast_load_textures: BoolProperty(name="Load textures", default=True)
     cast_alpha_mode: EnumProperty(
         name="Transparency",
@@ -254,7 +251,6 @@ class R5_Settings(bpy.types.PropertyGroup):
                                       description="Use the game normals (more faithful, slightly heavier)")
     cast_smooth_by_angle: BoolProperty(name="Smooth shading", default=True)
 
-    # ---------------- LOD ----------------
     use_lod: BoolProperty(name="Enable LODs", default=True, update=_lod_changed,
                           description="Off: every prop uses the fixed LOD below, without culling")
     forced_lod: IntProperty(name="Fixed LOD", default=0, min=0, max=7, update=_lod_changed,
@@ -333,7 +329,6 @@ class R5_Settings(bpy.types.PropertyGroup):
     update_angle_threshold: FloatProperty(name="Rotation threshold (°)", default=6.0, min=0.0, max=90.0,
                                           description="... or turned more than this")
 
-    # ---------------- Render ----------------
     render_mode: EnumProperty(
         name="At render time",
         items=[("LOD0", "Everything in LOD0", "Maximum quality at render time"),
@@ -367,7 +362,6 @@ class R5_Settings(bpy.types.PropertyGroup):
     cycles_final_lod0: BoolProperty(name="Final: everything in LOD0", default=False,
                                     description="Final preset renders every prop at full detail (more memory)")
 
-    # ---------------- Sky ----------------
     sky_mode: EnumProperty(
         name="Sky",
         items=[("PROCEDURAL", "Procedural sky + sun", "Physical sky (Nishita) with a sun lamp"),
@@ -381,6 +375,11 @@ class R5_Settings(bpy.types.PropertyGroup):
                               description="Panorama / HDRI, round sky-dome image, or ONE of the 6 cubemap faces "
                                           "(the others are found next to it)")
     sky_strength: FloatProperty(name="Sky strength", default=1.0, min=0.0, soft_max=10.0, update=_sky_changed)
+    skybox_fog: FloatProperty(
+        name="Skybox fog", default=1.0, min=0.0, soft_max=2.0, update=_skybox_fog_changed,
+        description="The game's fog over the 3D skybox (the map's sky_camera: 50% night blue on E-District): the "
+                    "far scenery fades into the sky instead of every building standing out. 1 = as in game, "
+                    "0 = no fog")
     sky_image_rotation: FloatProperty(name="Rotation (°)", default=0.0, soft_min=-180, soft_max=180,
                                       update=_sky_changed)
     sky_dome_projection: EnumProperty(
@@ -412,7 +411,6 @@ class R5_Settings(bpy.types.PropertyGroup):
         name="Sun colour", subtype="COLOR", size=3, min=0.0, max=1.0, default=(1.0, 0.96, 0.9),
         update=_sky_changed, description="Colour of the sun lamp. Reset = the map's sun colour when an env .ent "
                                          "with light_environment was loaded, otherwise warm white")
-    # Atmosphere (Blender's physical sky: same parameters as the Procedural sky)
     sky_atmosphere: BoolProperty(
         name="Atmosphere", default=False, update=_sky_changed,
         description="Blend a physical atmosphere (air, dust, ozone) over the image sky, strongest towards the "
@@ -428,7 +426,6 @@ class R5_Settings(bpy.types.PropertyGroup):
     sky_ozone_density: FloatProperty(
         name="Ozone", default=1.0, min=0.0, max=10.0, update=_sky_changed,
         description="Ozone layer: absorbs orange light, deeper blue sky")
-    # Fog (volume box around the map)
     sky_fog: BoolProperty(name="Volumetric fog", default=False, update=_sky_changed,
                           description="Height fog filling the map, lit by the sun and the sky (a volume box around "
                                       "the map). Starts from the map's own fog when the export has it. Heavier to "
@@ -470,10 +467,8 @@ class R5_Settings(bpy.types.PropertyGroup):
     sky_use_map_sun: BoolProperty(name="Use the map's sun", default=True, update=_use_map_sun_changed,
                                   description="Use light_environment from an .ent file when one was loaded")
     map_sun_json: StringProperty(default="", options={"HIDDEN"})
-    # City lights (lights.py): one entry per light type found in the map
     light_cats: CollectionProperty(type=R5_LightCat)
 
-    # ---------------- Movers / Shaders (motion.py) ----------------
     movers_speed: FloatProperty(name="Movers speed", default=1.0, soft_min=0.0, soft_max=5.0, min=-20.0, max=20.0,
                                 update=_movers_speed_changed,
                                 description="Speed of the moving props (1 = about the game speed, negative = "
@@ -494,7 +489,6 @@ class R5_Settings(bpy.types.PropertyGroup):
     wind_strength: FloatProperty(name="Wind strength", default=1.0, min=0.0, soft_max=5.0,
                                  description="1 = about 12 cm of sway at the top of a 10 m tree")
 
-    # ---------------- Regions / POI ----------------
     pois: CollectionProperty(type=R5_POI)
     poi_index: IntProperty(default=0)
     poi_default_radius: FloatProperty(name="Default radius", default=150.0, min=5.0, subtype="DISTANCE")

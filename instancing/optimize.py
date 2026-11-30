@@ -1,5 +1,3 @@
-"""Scene optimization tools."""
-
 import re
 
 import bpy
@@ -12,7 +10,6 @@ _DUP_RE = re.compile(r"^(.*)\.\d{3}$")
 
 
 def dedupe_materials():
-    """Replace 'Mat.001', 'Mat.002'... with 'Mat' when the original exists."""
     n = 0
     for mat in list(bpy.data.materials):
         m = _DUP_RE.match(mat.name)
@@ -28,7 +25,6 @@ def dedupe_materials():
 
 
 def dedupe_images():
-    """Merge images that point to the same file."""
     n = 0
     seen = {}
     for img in list(bpy.data.images):
@@ -78,8 +74,6 @@ _STATS = {}
 
 
 def library_stats():
-    """(unique models, instances, LOD0 triangles). The Optimize panel asks on every redraw: the result is kept
-    until objects, collections or meshes are added / removed (433,000 empties: 0.9 s per redraw before)."""
     sig = (len(bpy.data.objects), len(bpy.data.collections), len(bpy.data.meshes))
     if _STATS.get("sig") == sig:
         return _STATS["v"]
@@ -110,10 +104,6 @@ _LIMIT_SIZE = {"CLAMP_OFF": 1 << 30, "CLAMP_8192": 8192, "CLAMP_4096": 4096, "CL
 
 
 def apply_texture_limit(limit, only_lower=True):
-    """Set Blender's viewport texture limit. A full map has ~4,400 unique textures: without a limit (or
-    at 1024 on a 16 GB card) Material Preview fills the video memory and the GPU driver resets (TDR).
-    Measured on World's Edge, RTX 5080: no limit -> 12 s frames; 1024 -> 13.6 GB; 512 -> 6.2 GB, same fps.
-    Returns the limit now in use."""
     sysp = bpy.context.preferences.system
     cur = sysp.gl_texture_limit
     if only_lower and _LIMIT_SIZE.get(cur, 0) <= _LIMIT_SIZE.get(limit, 0):
@@ -127,10 +117,10 @@ def setup_viewport_for_large_map(clip_end=20000.0):
         for area in win.screen.areas:
             if area.type == "VIEW_3D":
                 sp = area.spaces.active
-                sp.clip_start = 0.5   # a too small clip_start makes far geometry flicker
+                sp.clip_start = 0.5
                 sp.clip_end = clip_end
                 try:
-                    sp.shading.color_type = "TEXTURE"   # otherwise Solid mode shows flat grey
+                    sp.shading.color_type = "TEXTURE"
                 except (AttributeError, TypeError):
                     pass
     scene = bpy.context.scene

@@ -109,4 +109,7 @@ In the order of the work, most used buttons on top, rarely used settings in clos
 > - The add-on turns on *Render > Lock Interface*: it keeps animation renders of big maps stable.
 > - The 3D skybox is a backdrop, as in game: it casts no shadow and blocks no light, and its sky dome is drawn
   unlit. The map is lit by the sun and the world (*Sky* panel).
+> - The skybox gets the map's own skybox fog (sky_camera: 50% night blue on E-District), so the far scenery
+  fades into the sky as in game. *Sky > Skybox fog* changes it live (0 = none). In Solid mode, the skybox
+  cards faded by their vertex alpha (moving clouds, traffic) are hidden instead of showing as opaque panels.
 > - Scale: 1 game unit = 0.0254 m.

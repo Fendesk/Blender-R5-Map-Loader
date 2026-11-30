@@ -1,15 +1,3 @@
-"""Partial loading: show only part of a loaded map (one or several points of interest, grid sectors,
-or a disc around the 3D cursor).
-
-The active region is a mesh object, "APX_Region", holding one flat disc per shown POI (no face = the whole
-map). The disc list (x, y, radius in meters) is also kept in its "r5_discs" property.
-  - Props (Geometry Nodes instancers) cast a vertical ray against it and drop every point outside the discs.
-  - Map geometry and zipline cables get an "APX_RegionClip" modifier that deletes what is outside.
-  - City lights are only created inside the region.
-Changing the region only rebuilds this small mesh: nothing is re-imported, and Cycles / EEVEE only receive
-the visible part.
-"""
-
 import math
 import re
 import string
@@ -22,14 +10,11 @@ from mathutils import Vector
 REGION = "APX_Region"
 CLIP_GROUP = "APX_RegionClip"
 CLIP_MOD = "APX_RegionClip"
-CLIP_VERSION = 2          # 2: disc mesh
+CLIP_VERSION = 2
 DISCS = "r5_discs"
 _SEGMENTS = 64
 
 
-# --------------------------------------------------------------------------
-# Data
-# --------------------------------------------------------------------------
 class R5_POI(bpy.types.PropertyGroup):
     center: FloatVectorProperty(name="Center", size=3, subtype="TRANSLATION")
     radius: FloatProperty(name="Radius", default=150.0, min=1.0, subtype="DISTANCE")
@@ -42,7 +27,6 @@ def get_region(scene):
     r = bpy.data.objects.get(REGION)
     old = None
     if r is not None and r.type != "MESH":
-        # empty of add-on versions < 0.13 (one disc: location + scale.x, scale.z = enabled): converted
         old = [(tuple(r.location), r.scale.x)] if r.scale.z > 0.5 else []
         bpy.data.objects.remove(r, do_unlink=True)
         r = None
@@ -51,7 +35,7 @@ def get_region(scene):
         r.display_type = "WIRE"
         r.hide_render = True
         r.hide_select = True
-        r[DISCS] = [0.0]          # [count, x, y, radius, ...]
+        r[DISCS] = [0.0]
     if r.name not in scene.collection.objects:
         scene.collection.objects.link(r)
         _show(r, False)
@@ -65,7 +49,7 @@ def _relink_modifiers(scene, r):
     from .gn_instancer import _ids, mod_set
     for o in scene.objects:
         if o.get("apx_sky"):
-            continue        # the 3D skybox stays visible whatever the region (scenery around the map)
+            continue
         for m in o.modifiers:
             if m.type == "NODES" and m.node_group is not None:
                 ident = _ids(m.node_group).get("Region")
@@ -74,7 +58,6 @@ def _relink_modifiers(scene, r):
 
 
 def _write_discs(r, discs):
-    """discs: [(center xyz, radius)]. Rebuilds the disc mesh."""
     verts, faces = [], []
     flat = [float(len(discs))]
     for c, rad in discs:
@@ -93,10 +76,9 @@ def _write_discs(r, discs):
 
 
 def get_discs(scene=None):
-    """(n, 3) array of the shown discs: x, y, radius (meters). Empty = whole map."""
     r = bpy.data.objects.get(REGION)
     if r is None or r.type != "MESH":
-        if r is not None and r.scale.z > 0.5:      # not converted yet
+        if r is not None and r.scale.z > 0.5:
             return np.array([[r.location.x, r.location.y, r.scale.x]], dtype=np.float32)
         return np.zeros((0, 3), dtype=np.float32)
     flat = list(r.get(DISCS, [0.0]))
@@ -105,7 +87,6 @@ def get_discs(scene=None):
 
 
 def outside_mask(pos, discs=None):
-    """True for the XY points outside every disc (all False when no region is active)."""
     if discs is None:
         discs = get_discs()
     pos = np.asarray(pos, dtype=np.float32).reshape(-1, 3)
@@ -118,7 +99,6 @@ def outside_mask(pos, discs=None):
 
 
 def _show(obj, state):
-    # Eye icon only: the object must stay evaluated so the node groups can read it
     try:
         obj.hide_set(not state)
     except RuntimeError:
@@ -133,7 +113,6 @@ REGION_HIDDEN = "r5_region_hidden"
 
 
 def _bbox_xy(o):
-    """World-space XY bounds of an object's original geometry (cached)."""
     bb = o.get("r5_bbox")
     if bb:
         return tuple(bb)
@@ -150,15 +129,11 @@ def _bbox_xy(o):
 
 
 def _hide_outside(scene, discs):
-    """Fully disable the geometry objects / prop models that do not touch the region, so that
-    Cycles and EEVEE do not even load their materials and textures."""
     n = 0
     for o in scene.objects:
         if not (o.get("apx_world_tile") or "apx_gn" in o):
             continue
         if o.get("apx_sky"):
-            # the 3D skybox lies kilometres outside the map: it stays, as in game (scenery around the region).
-            # Files saved by 0.20.0 and older had it disabled here: shown again.
             if o.get(REGION_HIDDEN):
                 o.hide_viewport = False
                 o.hide_render = False
@@ -195,11 +170,10 @@ def _restore_hidden(scene):
 
 
 def set_region(scene, discs):
-    """Show only these discs: [(center xyz, radius in meters)]."""
     from . import visibility
     r = get_region(scene)
     _write_discs(r, discs)
-    _show(r, False)            # never drawn: the discs would cover the POIs (the node groups still read it)
+    _show(r, False)
     ensure_clip_modifiers(scene)
     _hide_outside(scene, get_discs(scene))
     visibility.apply(scene)
@@ -222,7 +196,6 @@ def _after_change(scene):
     for o in scene.objects:
         if "apx_gn" in o or o.modifiers.get(CLIP_MOD):
             o.update_tag()
-    # City lights already created: rebuilt for the new region
     try:
         from ..world import lights
         if any(c.created for c in scene.r5_settings.light_cats):
@@ -231,14 +204,11 @@ def _after_change(scene):
         print(f"[R5] city lights after a region change: {exc}")
 
 
-# --------------------------------------------------------------------------
-# Clip modifier for the map geometry / cables
-# --------------------------------------------------------------------------
 def get_clip_group():
     ng = bpy.data.node_groups.get(CLIP_GROUP)
     if ng is not None and ng.get("apx_ver") == CLIP_VERSION:
         return ng
-    if ng is not None:                       # older version: rebuilt in place (same sockets)
+    if ng is not None:
         ng.nodes.clear()
         ng.interface.clear()
     from .gn_instancer import _region_fail_nodes
@@ -282,13 +252,7 @@ def ensure_clip_modifiers(scene):
         mod_set(mod, ident, region)
 
 
-# --------------------------------------------------------------------------
-# Points of interest
-# --------------------------------------------------------------------------
 def zone_list(zones, default_radius):
-    """The POIs made from the zones of the entity files: [(name, kind, origin, radius)], game units.
-    default_radius (game units): for named zones without a radius. Used by the POI list and by the import of a
-    single POI, so both give the same names."""
     out, seen = [], set()
     named = [z for z in zones if z.kind == "named"]
     named_pos = np.array([z.origin for z in named], dtype=np.float64).reshape(-1, 3)
@@ -296,7 +260,6 @@ def zone_list(zones, default_radius):
         if z.name not in seen:
             seen.add(z.name)
             out.append((z.name, "zone", z.origin, z.radius if z.radius > 0 else default_radius))
-    # Large loot zones (radius >= 1000 units) = areas of interest
     loot = sorted((z for z in zones if z.kind == "loot" and z.radius >= 1000), key=lambda z: -z.radius)
     for i, z in enumerate(loot, start=1):
         near = ""
@@ -313,7 +276,6 @@ def zone_list(zones, default_radius):
 
 
 def add_zones(scene, zones, unit, offset):
-    """Create POIs from the zones read in the entity files."""
     s = scene.r5_settings
     existing = {p.name for p in s.pois}
     added = 0
@@ -330,7 +292,6 @@ def add_zones(scene, zones, unit, offset):
 
 
 def map_bounds(scene):
-    """XY bounds (meters) of the map geometry, or of all props when there is no geometry."""
     lo, hi = None, None
     objs = [o for o in scene.objects if o.get("apx_world_tile") and "apx_group" not in o]
     if not objs:
@@ -353,7 +314,7 @@ def add_grid(scene, n):
             s.pois.remove(i)
     sx, sy = (hi.x - lo.x) / n, (hi.y - lo.y) / n
     letters = string.ascii_uppercase
-    for j in range(n):            # rows from north (top) to south
+    for j in range(n):
         for i in range(n):
             p = s.pois.add()
             p.name = f"Grid {letters[i % 26]}{j + 1}"
@@ -363,11 +324,7 @@ def add_grid(scene, n):
     return n * n
 
 
-# --------------------------------------------------------------------------
-# Operators
-# --------------------------------------------------------------------------
 def shown_pois(s):
-    """The checked POIs, or the selected one when none is checked."""
     pois = [p for p in s.pois if p.use]
     if not pois and 0 <= s.poi_index < len(s.pois):
         pois = [s.pois[s.poi_index]]
@@ -499,7 +456,6 @@ class R5_UL_pois(bpy.types.UIList):
         row = split.row(align=True)
         row.prop(item, "use", text="")
         if item.kind == "zone":
-            # map POIs: "zone_1_blossom_drive" -> "blossom drive" (the filter still searches the full name)
             row.label(text=re.sub(r"^zone_\d+_", "", item.name).replace("_", " "), icon=icon)
         else:
             row.prop(item, "name", text="", emboss=False, icon=icon)

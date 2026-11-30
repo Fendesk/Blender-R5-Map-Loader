@@ -1,10 +1,3 @@
-"""Minimal Cast file writer: static meshes + materials + texture files (what castfile.py reads).
-
-Node:     u32 identifier, u32 node size (header + properties + children), u64 hash, u32 property count,
-          u32 child count, properties, children.
-Property: u16 type, u16 name length, u32 element count, name, data.
-"""
-
 import struct
 
 import numpy as np
@@ -49,9 +42,6 @@ def _node(ident, h, props, children=()):
 
 
 def write_static(path, name, meshes, materials):
-    """meshes: [(mesh name, positions (N,3), normals (N,3), uvs (N,2), colours (N,) u32 RGBA, triangles (M*3,),
-                 material index)]
-    materials: [(material name, {slot name: texture path})]  (paths relative to the .cast or absolute)."""
     h = 1
 
     def nh():
@@ -93,12 +83,10 @@ def write_static(path, name, meshes, materials):
 
 
 def write_mprt(path, entries):
-    """Legion+ .mprt v3: [(model name, origin xyz, angles pitch/yaw/roll, scale)]."""
     rec = struct.Struct("<7f")
     out = [struct.pack("<4sII", b"mprt", 3, len(entries))]
     for name, o, a, s in entries:
         out.append(name.encode("utf-8") + b"\0")
-        # stored as (roll, pitch, yaw)
         out.append(rec.pack(o[0], o[1], o[2], a[2], a[0], a[1], s))
     with open(path, "wb") as f:
         f.write(b"".join(out))
