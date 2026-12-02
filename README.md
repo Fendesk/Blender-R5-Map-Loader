@@ -14,7 +14,7 @@ VRAM | 6 GB | 16 GB
 RAM | 32 GB | 64 GB
 CPU | 6 cores | 10 cores
 
-<ins> **For RTX 50 Blackwell users ONLY:** </ins>\
+<ins> **For RTX users ONLY:** </ins>\
 I recommend using the latest 5.3 version since they integrates DLSS 4.5 Ray Reconstruction as a new denoiser.
 This will help your pc to load and move in the viewport rendered scene so much faster and smoother than
 using OptiX or OID (it's more efficient if you're working on huge scene like full Apex maps).
