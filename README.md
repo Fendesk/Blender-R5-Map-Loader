@@ -1,4 +1,4 @@
-# Blender R5 Map Loader 0.21.0
+# Blender R5 Map Loader 0.25.3
 
 Loads R5Reloaded / Apex Legends map exports into Blender: map geometry, static and dynamic props, 3D skybox,
 ziplines, POIs and the map's sun. Handles instancing, dynamic LODs, off-screen unloading, regions / POIs, sky,
