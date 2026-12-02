@@ -1,8 +1,6 @@
 # Blender R5 Map Loader 0.25.3
 
-Loads R5Reloaded / Apex Legends map exports into Blender: map geometry, static and dynamic props, 3D skybox,
-ziplines, POIs and the map's sun. Handles instancing, dynamic LODs, off-screen unloading, regions / POIs, sky,
-city lights, movers / animated shaders and a Cycles setup.
+Loads R5Reloaded, R5Flowstate (s21/s30) and Apex Legends map exports into Blender.
 
 ##  B3D version and hardware spec recommendations
 Br5ML is working on every versions of B3D from 4.2 to the latest 5.3 release including LTS versions.
