@@ -387,7 +387,8 @@ def clear_map(context):
             walk(ch)
     for c in roots:
         walk(c)
-    for name in (gn_instancer.PROBE, regions.REGION):
+    from . import remap_build
+    for name in (gn_instancer.PROBE, regions.REGION, remap_build.EYE):
         o = bpy.data.objects.get(name)
         if o is not None:
             objs.add(o)
@@ -398,6 +399,7 @@ def clear_map(context):
     bpy.data.batch_remove([d for d in datas if d.users == 0])
     bpy.data.batch_remove([m for m in bpy.data.materials if m.users == 0])
     bpy.data.batch_remove([i for i in bpy.data.images if i.users == 0])
+    remap_build.clear_actions()
     for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx", "r5_sky_fog", "r5_map_fog", "r5_fog_init", "r5_sky_dome"):
         if k in scene:
             del scene[k]
@@ -485,15 +487,18 @@ def _import_map(context, paths, report, poi, poi_scale):
                     place_paths.append(ent)
 
     progress.stage("Reading placements and entities", 0.0, 0.05)
-    placements, ziplines, zones, sun = [], [], [], {}
+    placements, ziplines, zones, sun, texts, triggers = [], [], [], {}, [], []
 
     def take(data, label):
         placements.extend(data.placements)
         ziplines.extend(data.ziplines)
         zones.extend(data.zones)
+        texts.extend(data.texts)
+        triggers.extend(data.triggers)
         if data.sun:
             sun.update(data.sun)
-        report(f"{label}: {len(data.placements)} props, {len(data.ziplines)} ziplines, {len(data.zones)} zones")
+        extra = f", {len(data.texts)} texts, {len(data.triggers)} triggers" if data.texts or data.triggers else ""
+        report(f"{label}: {len(data.placements)} props, {len(data.ziplines)} ziplines, {len(data.zones)} zones{extra}")
 
     for p in place_paths:
         if p.lower().endswith(".ent"):
@@ -622,10 +627,21 @@ def _import_map(context, paths, report, poi, poi_scale):
     if placements:
         map_name = _map_name(place_paths[0])
         map_col = _get_child_collection(scene.collection, f"APX_Map_{map_name}")
+        specials = [p for p in placements if p.extra]
+        plain = [p for p in placements if not p.extra]
         if s.instancing_mode == "GN":
-            created = _instances_gn(scene, placements, available, map_col, map_name, unit, offset)
+            created = _instances_gn(scene, plain, available, map_col, map_name, unit, offset)
         else:
-            created = _instances_empty(placements, available, map_col, map_name, unit, offset, s, wm)
+            created = _instances_empty(plain, available, map_col, map_name, unit, offset, s, wm)
+        if specials or texts or triggers:
+            from . import remap_build
+            rc = remap_build.build(scene, specials, texts, triggers, available, map_col, map_name, unit, offset)
+            created += rc["props"]
+            done = [f"{rc[k]} {label}" for k, label in (("highlight", "highlighted props"), ("mover", "movers"),
+                                                       ("invisible", "invisible props"), ("text", "texts"),
+                                                       ("trigger", "triggers")) if rc[k]]
+            if done:
+                report("ReMap: " + ", ".join(done))
 
         if missing or failed or empty:
             txt = bpy.data.texts.get("APX_missing_models") or bpy.data.texts.new("APX_missing_models")

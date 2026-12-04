@@ -1,4 +1,4 @@
-# Blender R5 Map Loader 0.29.0
+# Blender R5 Map Loader 0.32.1
 
 Loads R5Reloaded, R5Flowstate (s21/s30) and Apex Legends map exports into Blender.
 

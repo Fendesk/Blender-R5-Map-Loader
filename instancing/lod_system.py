@@ -509,6 +509,11 @@ def _timer():
                 gn_instancer.apply_settings(scene)
     except Exception as exc:  # noqa: BLE001
         print(f"[R5] render values: {exc}")
+    try:
+        from ..importer import remap_build
+        remap_build.update_eye(scene)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[R5] outline eye: {exc}")
     now = time.monotonic()
     if HIDDEN["dirty"] and now - HIDDEN["at"] > 0.5 and now - _state.changed_at > 0.5:
         try:

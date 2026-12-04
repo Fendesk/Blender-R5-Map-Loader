@@ -46,9 +46,8 @@ class R5_PT_title(_Base, bpy.types.Panel):
         return SIDEBAR[0]
 
     def draw(self, context):
-        from .. import bl_info
-        v = ".".join(str(x) for x in bl_info["version"])
-        self.layout.label(text=f"{bl_info['name']} {v}", icon="WORLD")
+        from .. import TITLE
+        self.layout.label(text=TITLE, icon="WORLD")
 
 
 class R5_PT_import(_Base, bpy.types.Panel):

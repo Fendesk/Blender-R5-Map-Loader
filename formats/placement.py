@@ -17,6 +17,7 @@ class Placement:
     scale: float = 1.0
     classname: str = ""
     name: str = ""
+    extra: dict = None
 
 
 @dataclass
@@ -34,6 +35,8 @@ class EntData:
     zones: list = field(default_factory=list)
     sun: dict = field(default_factory=dict)
     sky: dict = field(default_factory=dict)
+    texts: list = field(default_factory=list)
+    triggers: list = field(default_factory=list)
 
 
 _LONG = "\\\\?\\"
@@ -245,9 +248,6 @@ def parse_mprt(path):
 
 
 _NUT_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-_NUT_ASSET_RE = re.compile(r'\$\s*"([^"]+\.rmdl)"', re.IGNORECASE)
-_NUT_VEC_RE = re.compile(r"<\s*(-?[\d.eE+\-]+)\s*,\s*(-?[\d.eE+\-]+)\s*,\s*(-?[\d.eE+\-]+)\s*>")
-_NUT_SKIP = {"PrecacheModel", "SetValueForModelKey", "function", "if", "while", "for"}
 
 
 def _nut_calls(text):
@@ -270,7 +270,7 @@ def _nut_calls(text):
             elif c == ")":
                 depth -= 1
             j += 1
-        yield m.group(1), text[m.end(): j - 1]
+        yield m.start(), m.group(1), text[m.end(): j - 1]
         i = m.end()
 
 
@@ -299,33 +299,8 @@ def _split_args(s):
 
 
 def parse_nut_text(text):
-    text = re.sub(r"//[^\n]*", "", text)
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    data = EntData()
-    for fn, args in _nut_calls(text):
-        if fn in _NUT_SKIP:
-            continue
-        parts = _split_args(args)
-        if not parts:
-            continue
-        asset = _NUT_ASSET_RE.fullmatch(parts[0].strip())
-        vecs = [_NUT_VEC_RE.fullmatch(p.strip()) for p in parts]
-        if asset and len(parts) >= 3 and vecs[1] and vecs[2]:
-            scale = 1.0
-            if fn.endswith("CreateProp") and len(parts) >= 7:
-                scale = _float(parts[6], 1.0)
-            data.placements.append(Placement(
-                model=asset.group(1),
-                origin=tuple(float(v) for v in vecs[1].groups()),
-                angles=tuple(float(v) for v in vecs[2].groups()),
-                scale=scale if scale > 0 else 1.0, classname=fn))
-        elif "zipline" in fn.lower():
-            pts = [tuple(float(v) for v in m.groups()) for m in vecs if m]
-            if len(pts) >= 4:
-                data.ziplines.append([pts[0], pts[2]])
-            elif len(pts) >= 2:
-                data.ziplines.append([pts[0], pts[1]])
-    return data
+    from . import remap
+    return remap.parse(text)
 
 
 def parse_nut(path):
