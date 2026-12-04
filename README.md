@@ -25,7 +25,7 @@ using OptiX or OID (it's more efficient if you're working on huge scene like ful
 
 ## Install
 Blender > Edit > Preferences > Get Extensions > ▾ (top right) > **Install from Disk…** >
-`Blender-R5-Map-Loader-0.27.0.zip`.
+`Blender-R5-Map-Loader-X.XX.X.zip`.
 Uninstall the previous version first, **restart Blender**, then import the map into an empty file.
 The panels are in 3D View > Sidebar (N) > **R5 Map Loader**. The importer is also in File > Import.
 While a map loads, a progress bar shows the current step in Blender's status bar.
@@ -43,41 +43,22 @@ mp_rr_desertlands_hu/
   mp_rr_desertlands_hu_LOD0.cast     <- map geometry (loaded automatically)
   mp_rr_desertlands_hu_skybox.mprt   <- 3D skybox (loaded automatically)
   _images/                           <- geometry textures
-  _models/<model>/<model>_LOD0.cast
+  _models/<model>/<model>_LOD0.cast  <- models (props) and textures
   entities/                          <- doors, loot bins, ziplines, POIs, rotators, lights
 ```
 - **Replace the loaded map**: the button under *Import* (or the option in the file browser) removes the map
-  already in the file before importing the new one. Sky and render settings are kept; Ctrl+Z brings it back.
+  already in the file before importing the new one. Sky and render settings are kept.
 - **One POI only**: after selecting the `.mprt`, pick a POI in *Import only one POI* (file browser sidebar, N).
   Only the props and the map geometry inside it are imported (*Radius x* enlarges the area).
-- Models not found in `_models` (*missing*) and model files that could not be read (*import failed*) are listed
-  in the Blender text `APX_missing_models`. Exports with paths longer than 259 characters load too.
+- Models not found in `_models` (*missing*) and model files that could not be read (*import failed*) are listed in the Blender text `APX_missing_models`.
 - The *Models* field accepts several folders separated by `;`.
-- Materials exported without textures take them by name from the other exports next to this one
-  (*Textures from other exports*, Map > Import settings > Materials & textures): keep your exports side by side (`maps-export-main/<season>/<map>`).
-  Retail terrain layers get theirs from the blend materials of the same export.
 - Legion+ / RSX exports also load (without entities, vertex colours or skybox).
-- ReMap maps (`.nut`): pick the `.nut` in the same importer, with a *Models* folder holding their props. Import the
-  base map first to see both together.
+- ReMap files (`.nut`): pick the `.nut` in the same importer, with a *Models* folder holding their props. Import the base map first to see both together.
 
 > [!TIP]
 > - Use **Geometry Nodes** instancing for a full map; *Empties* only for *Import an area only*.
 > - For fast navigation, use Solid mode with *Color: Texture*.
 > - Decals are invisible in Solid mode: they only show in Material Preview / Rendered.
-> - The add-on turns on *Render > Lock Interface*: it keeps animation renders of big maps stable.
-> - The 3D skybox is a backdrop, as in game: it casts no shadow and blocks no light, and its sky dome is drawn
-  unlit. The map is lit by the sun and the world (*Sky* panel).
-> - The skybox gets the map's own skybox fog (sky_camera: 50% night blue on E-District), so the far scenery
-  fades into the sky as in game. *Sky > Skybox fog* changes it live (0 = none). In Solid mode, the skybox
-  cards faded by their vertex alpha (moving clouds, traffic) are hidden instead of showing as opaque panels.
-> - *In-game lighting* (Import, on by default) lights the map like the game: a lamp for every `light` /
-  `light_spot` entity (15,700 on E-District: neons, street lamps, windows) with the game's colour, brightness,
-  range and cone, the sun or moon and the ambient sky light of `light_environment`, and the map's fog with
-  the lamps glowing in it. The *In-game lighting* panel switches the lamps, the sky light and the fog on and
-  off separately. Only the brightest lamps cast shadows (*Lamps with shadows*, 48 by default): thousands of
-  shadowed lamps crash the GPU in EEVEE.
-> - Window glass (`ts_window`, `*_glass*`) is see-through with reflections at grazing angles; glass named
-  `_opaque` stays opaque, as in game.
 > - Scale: 1 game unit = 0.0254 m.
 
 ## Supported maps
