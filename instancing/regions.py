@@ -197,11 +197,10 @@ def _after_change(scene):
         if "apx_gn" in o or o.modifiers.get(CLIP_MOD):
             o.update_tag()
     try:
-        from ..world import lights
-        if any(c.created for c in scene.r5_settings.light_cats):
-            lights.build(scene)
+        from ..world import maplights
+        maplights.apply_region(scene)
     except Exception as exc:  # noqa: BLE001
-        print(f"[R5] city lights after a region change: {exc}")
+        print(f"[R5] map lights after a region change: {exc}")
 
 
 def get_clip_group():

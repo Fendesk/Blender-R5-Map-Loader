@@ -70,7 +70,7 @@ _WATER_SURFACE_RE = re.compile(r"depth|shallow|murky|pool|whirlpool|river|ocean|
 _NOT_WATER_RE = re.compile(r"underwater|under_water|puddle|stain|tiles|floor|fall|splash|drip|caustic|decal|sign|"
                            r"ingot|treatment|bottle|tank|tower|_b2t|_bt$|fountain_modern|windswept|landscape")
 _GROUND_RE = re.compile(r"mud|dirt|sand|ground|concrete|rock|grass|soil|gravel|metal|wall|moss")
-WATER_TINT = (0.020, 0.055, 0.060)
+WATER_TINT = (0.050, 0.100, 0.110)
 WATER_LUMA = 0.10
 
 
@@ -87,6 +87,118 @@ _NAME_COLORS = (
 
 def is_glass_like(name):
     return bool(re.search(r"glass|window|glow|holo|screen|light|emissive|neon|_ilm|vfx|fx_", name.lower()))
+
+
+_WINDOW_RE = re.compile(r"glass|window")
+_NOT_WINDOW_RE = re.compile(r"opaque|frame|hanger|curtain|tiling|board|decal|emissive|_ilm|screen|wall|trim|metal")
+GLASS_OPACITY = 0.3
+
+
+WATER_OPACITY = 0.35
+WATER_SEE_TINT = (0.45, 0.72, 0.72)
+
+
+def _make_water_surface(mat, nt, bsdf):
+    N, L = nt.nodes, nt.links
+    outs = [n for n in N if n.type == "OUTPUT_MATERIAL"]
+    out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+    if out is None:
+        return False
+    x, y = bsdf.location
+    lw = N.new("ShaderNodeLayerWeight"); lw.location = (x, y - 700)
+    lw.inputs["Blend"].default_value = 0.12
+    if bsdf.inputs["Normal"].links:
+        L.new(bsdf.inputs["Normal"].links[0].from_socket, lw.inputs["Normal"])
+    f = N.new("ShaderNodeMath"); f.operation = "MULTIPLY_ADD"; f.name = "R5_Water_Opacity"; f.location = (x + 200, y - 700)
+    f.use_clamp = True
+    L.new(lw.outputs["Fresnel"], f.inputs[0])
+    f.inputs[1].default_value = 1.0 - WATER_OPACITY
+    f.inputs[2].default_value = WATER_OPACITY
+    tp = N.new("ShaderNodeBsdfTransparent"); tp.name = "R5_Water_See"; tp.location = (x + 200, y - 500)
+    tp.inputs["Color"].default_value = (*WATER_SEE_TINT, 1.0)
+    mx = N.new("ShaderNodeMixShader"); mx.name = "R5_Water_Mix"; mx.location = (x + 400, y - 300)
+    L.new(f.outputs[0], mx.inputs[0])
+    L.new(tp.outputs[0], mx.inputs[1])
+    L.new(bsdf.outputs[0], mx.inputs[2])
+    L.new(mx.outputs[0], out.inputs["Surface"])
+    _set_render_method(mat, "DITHERED")
+    mat.use_backface_culling = False
+    if hasattr(mat, "use_transparent_shadow"):
+        mat.use_transparent_shadow = True
+    return True
+
+
+_LEAVES_RE = re.compile(r"leaves|leaf|foliage|tree_brush")
+FOLIAGE_SAT = 1.35
+FOLIAGE_TRANSLUCENCY = 0.4
+
+
+def _make_foliage(mat, nt, bsdf):
+    N, L = nt.nodes, nt.links
+    outs = [n for n in N if n.type == "OUTPUT_MATERIAL"]
+    out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+    base = bsdf.inputs["Base Color"]
+    if out is None or not base.links:
+        return False
+    x, y = bsdf.location
+    src = base.links[0].from_socket
+    hs = N.new("ShaderNodeHueSaturation"); hs.name = "R5_Foliage_Sat"; hs.location = (x - 250, y + 250)
+    hs.inputs["Saturation"].default_value = FOLIAGE_SAT
+    L.new(src, hs.inputs["Color"])
+    L.new(hs.outputs["Color"], base)
+    sc = N.new("ShaderNodeVectorMath"); sc.operation = "SCALE"; sc.location = (x, y + 400)
+    sc.inputs["Scale"].default_value = FOLIAGE_TRANSLUCENCY
+    L.new(hs.outputs["Color"], sc.inputs[0])
+    tr = N.new("ShaderNodeBsdfTranslucent"); tr.name = "R5_Foliage_Translucent"; tr.location = (x + 200, y + 400)
+    L.new(sc.outputs[0], tr.inputs["Color"])
+    add = N.new("ShaderNodeAddShader"); add.location = (x + 400, y + 200)
+    L.new(bsdf.outputs[0], add.inputs[0])
+    L.new(tr.outputs[0], add.inputs[1])
+    shader = add.outputs[0]
+    al = bsdf.inputs["Alpha"]
+    if al.links:
+        tp = N.new("ShaderNodeBsdfTransparent"); tp.location = (x + 400, y + 400)
+        mx = N.new("ShaderNodeMixShader"); mx.location = (x + 600, y + 200)
+        L.new(al.links[0].from_socket, mx.inputs[0])
+        L.new(tp.outputs[0], mx.inputs[1])
+        L.new(shader, mx.inputs[2])
+        shader = mx.outputs[0]
+    L.new(shader, out.inputs["Surface"])
+    mat["r5_foliage"] = True
+    return True
+
+
+def is_window_glass(name):
+    low = name.lower()
+    return bool(_WINDOW_RE.search(low) and not _NOT_WINDOW_RE.search(low))
+
+
+def _make_glass(mat, nt, bsdf, alpha):
+    N, L = nt.nodes, nt.links
+    x, y = bsdf.location
+    lw = N.new("ShaderNodeLayerWeight"); lw.location = (x - 600, y - 700)
+    lw.inputs["Blend"].default_value = 0.2
+    a = N.new("ShaderNodeMath"); a.operation = "MULTIPLY"; a.location = (x - 600, y - 900)
+    L.new(alpha, a.inputs[0])
+    a.inputs[1].default_value = GLASS_OPACITY
+    inv = N.new("ShaderNodeMath"); inv.operation = "SUBTRACT"; inv.location = (x - 420, y - 900)
+    inv.inputs[0].default_value = 1.0
+    L.new(a.outputs[0], inv.inputs[1])
+    f = N.new("ShaderNodeMath"); f.operation = "MULTIPLY_ADD"; f.location = (x - 250, y - 800); f.name = "R5_Glass"
+    f.use_clamp = True
+    L.new(lw.outputs["Fresnel"], f.inputs[0])
+    L.new(inv.outputs[0], f.inputs[1])
+    L.new(a.outputs[0], f.inputs[2])
+    for lk in list(bsdf.inputs["Alpha"].links):
+        L.remove(lk)
+    L.new(f.outputs[0], bsdf.inputs["Alpha"])
+    if not bsdf.inputs["Roughness"].is_linked:
+        bsdf.inputs["Roughness"].default_value = 0.05
+    _set_render_method(mat, "DITHERED")
+    mat.use_backface_culling = False
+    if hasattr(mat, "use_transparent_shadow"):
+        mat.use_transparent_shadow = True
+    mat["r5_glass"] = True
 
 
 def name_color(name):
@@ -148,7 +260,7 @@ def _image_luma(img):
 _BM_RE = re.compile(r"_bm($|_)")
 _BM_OVERLAY_RE = re.compile(r"transparent|decal|_b2t($|_)|_bt($|_)")
 
-MAT_VERSION = 22
+MAT_VERSION = 28
 
 
 def material_group(name):
@@ -225,11 +337,11 @@ def _read_file(path, tries=4):
 
 
 class CastMesh:
-    __slots__ = ("name", "pos", "nrm", "uv", "vc", "faces", "mat", "modl")
+    __slots__ = ("name", "pos", "nrm", "uv", "uv2", "vc", "faces", "mat", "modl")
 
     def __init__(self):
         self.name = ""
-        self.pos = self.nrm = self.uv = self.vc = self.faces = None
+        self.pos = self.nrm = self.uv = self.uv2 = self.vc = self.faces = None
         self.mat = 0
         self.modl = 0
 
@@ -302,6 +414,7 @@ class CastFile:
             m.pos = props.get("vp")
             m.nrm = props.get("vn")
             m.uv = props.get("u0")
+            m.uv2 = props.get("u1")
             vc = props.get("vc")
             if vc is not None and vc.dtype == np.uint32 and m.pos is not None and len(vc) == len(m.pos):
                 m.vc = vc
@@ -733,6 +846,16 @@ def make_unlit(mat, drop_tint=False, vc_alpha=False):
             if (drop_tint and a_in is not None and a_in.links and b_in is not None and b_in.links
                     and b_in.links[0].from_node.type == "VERTEX_COLOR"):
                 src = a_in.links[0].from_socket
+    if alb is None and src is not None:
+        node = src.node
+        for _ in range(6):
+            if node.type == "TEX_IMAGE":
+                alb = node
+                break
+            a_in = _sock(node.inputs, "A_Color") if node.type == "MIX" else None
+            if a_in is None or not a_in.links:
+                break
+            node = a_in.links[0].from_node
     if src is not None:
         L.new(src, em.inputs["Color"])
     else:
@@ -1106,7 +1229,7 @@ def apply_material_params(mat):
             if isinstance(es, (int, float)):
                 _scale_socket(nt, n.inputs["Strength"], float(es), (x - 200, y - 300))
         elif n.type == "BSDF_PRINCIPLED":
-            if at:
+            if at and not mat.get("r5_water"):
                 _tint_socket(nt, n.inputs["Base Color"], at, (x - 200, y + 150))
             key = "Emission Color" if "Emission Color" in n.inputs else "Emission"
             if et and n.inputs[key].is_linked:
@@ -1135,6 +1258,7 @@ def _get_material(cast, h, settings):
     elif mat.use_nodes and mat.node_tree:
         _reset_tree(mat)
         for k in ("r5_additive", "r5_vfx", "r5_energy", "r5_anim", "r5_lodfade", "r5_glow", "r5_vctint", "r5_water", "r5_name_color",
+                  "r5_water_edge", "r5_glass", "r5_foliage",
                   "r5_flow", "r5_screen", "r5_sign_atlas", "r5_sign_aspect", "r5_scroll"):
             if k in mat:
                 del mat[k]
@@ -1219,6 +1343,9 @@ def _get_material(cast, h, settings):
     if water:
         w1, w2 = _water_layers(name) if alb2 is not None else (True, False)
         if alb2 is not None and w1 and w2:
+            if max(alb.image.size) <= 16 < max(alb2.image.size):
+                alb = alb2
+                nt.nodes.active = alb
             alb2 = None
         vctint = False
         mat["r5_vctint"] = False
@@ -1251,11 +1378,17 @@ def _get_material(cast, h, settings):
             rgb = nt.nodes.new("ShaderNodeRGB"); rgb.location = loc
             rgb.outputs[0].default_value = (*WATER_TINT, 1.0)
             return rgb.outputs[0]
-        f = min(1.0, WATER_LUMA / max(_image_luma(img) or WATER_LUMA, 1e-3))
+        st = _img_stats(img) if "foam" in name.lower() else None
+        if st is not None:
+            lin = [(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4) for c in st[0].tolist()]
+            fac = [min(1.0, t / max(c, 1e-3)) for t, c in zip(WATER_TINT, lin)]
+        else:
+            f = min(1.0, WATER_LUMA / max(_image_luma(img) or WATER_LUMA, 1e-3))
+            fac = [f, f, f]
         m = _mix_rgba(nt, loc, "MULTIPLY")
         _sock(m.inputs, "Factor_Float").default_value = 1.0
         links.new(node.outputs["Color"], _sock(m.inputs, "A_Color"))
-        _sock(m.inputs, "B_Color").default_value = (f, f, f, 1.0)
+        _sock(m.inputs, "B_Color").default_value = (*fac, 1.0)
         return _sock(m.outputs, "Result_Color")
 
     base_out = alb.outputs["Color"] if alb else None
@@ -1346,6 +1479,8 @@ def _get_material(cast, h, settings):
         for lk in list(bsdf.inputs["Roughness"].links):
             links.remove(lk)
         bsdf.inputs["Roughness"].default_value = 0.1
+        if mode != "NEVER":
+            _make_water_surface(mat, nt, bsdf)
 
     em, _ = tex("emissive", False) if not _water_glow_off(name) else (None, None)
     if em:
@@ -1364,6 +1499,9 @@ def _get_material(cast, h, settings):
     if op and mode != "NEVER" and not overlay:
         links.new(op.outputs["Color"], bsdf.inputs["Alpha"])
         _set_render_method(mat, "DITHERED")
+    elif (alb is not None and op is None and mode != "NEVER" and not overlay and group is None and not water
+          and not flow and is_window_glass(name) and not bsdf.inputs["Alpha"].is_linked):
+        _make_glass(mat, nt, bsdf, alb.outputs["Alpha"])
     if flow and mode != "NEVER" and col_attr is not None:
         va = col_attr.outputs["Alpha"]
         old = bsdf.inputs["Alpha"].links
@@ -1376,6 +1514,10 @@ def _get_material(cast, h, settings):
             va = m.outputs[0]
         links.new(va, bsdf.inputs["Alpha"])
         _set_render_method(mat, "DITHERED")
+
+    if (alb is not None and group is None and not water and not flow and not overlay
+            and _LEAVES_RE.search(name.lower())):
+        _make_foliage(mat, nt, bsdf)
 
     if settings.cast_extra_textures:
         for role in roles:
@@ -1702,7 +1844,10 @@ def _build_screen(mat, nt, bsdf, cast, roles, atlas, name=""):
     if img is None:
         return False
     alb_path = cast.texture_path(roles["albedo"]) if "albedo" in roles else None
-    cutout = bool(re.search(r"cutout|(^|_)alpha(_|$)", name.lower()) and alb_path and _png_has_alpha(alb_path))
+    ref = ((MATERIAL_PARAMS.get(name.lower()) or {}).get("constants") or {}).get("c_alphaTestReference")
+    alpha_test = isinstance(ref, (int, float)) and ref > 0
+    cutout = bool((re.search(r"cutout|(^|_)alpha(_|$)", name.lower()) or alpha_test) and alb_path
+                  and _png_has_alpha(alb_path))
     N, L = nt.nodes, nt.links
     for n in list(N):
         if n not in (bsdf,) and n.type != "OUTPUT_MATERIAL":
@@ -1844,6 +1989,17 @@ def _sign_cells(pos, tris, luv, fmat, atlas_slots):
     return flag
 
 
+def _picture_on_uv2(u0, u1, nv):
+    if u0 is None or u1 is None or len(u0) != nv or len(u1) != nv or not nv:
+        return False
+    a = np.asarray(u0, np.float64).reshape(-1, 2)
+    b = np.asarray(u1, np.float64).reshape(-1, 2)
+    ext = b.max(0) - b.min(0)
+    if ext.min() < 0.01 or ext.max() > 1.02:
+        return False
+    return bool(a.min() < -0.05 or a.max() > 1.05)
+
+
 def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
     pos_l, nrm_l, uv_l, col_l, tri_l, mat_l, up_l = [], [], [], [], [], [], []
     slots, slot_of = [], {}
@@ -1875,7 +2031,11 @@ def build_mesh(name, cast, meshes, xf, settings, flip, mat_cache, origin=None):
             pos = pos.astype(np.float64) + m.nrm.astype(np.float64) * (off * k)
         pos_l.append(pos)
         nrm_l.append(m.nrm[f.ravel()] if has_n else np.zeros((f.size, 3), np.float32))
-        uv_l.append(m.uv[f.ravel()] if m.uv is not None and len(m.uv) == nv else
+        uv = m.uv
+        mat = mat_cache.get(m.mat)
+        if mat is not None and mat.get("r5_screen") and _picture_on_uv2(m.uv, m.uv2, nv):
+            uv = m.uv2
+        uv_l.append(uv[f.ravel()] if uv is not None and len(uv) == nv else
                     np.zeros((f.size, 2), np.float32))
         blend_m = bool(mat_cache.get(m.mat) is not None and mat_cache[m.mat].get("r5_blend"))
         if m.vc is not None:

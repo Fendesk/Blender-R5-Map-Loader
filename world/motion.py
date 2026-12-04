@@ -717,10 +717,23 @@ def _inject_wind(mat, nt, cg, cloth=False):
     geo = _new(nt, "ShaderNodeNewGeometry", "geo", (x0, y0 - 250))
     sep_w = _new(nt, "ShaderNodeSeparateXYZ", "sep_w", (x0 + 180, y0 - 250))
     L.new(geo.outputs["Position"], sep_w.inputs[0])
-    h = m("MAXIMUM", sep_o.outputs[2], 0.0, "h", (x0 + 360, y0))
-    h = m("MINIMUM", h, 10.0, "hc", (x0 + 480, y0))
-    amp = m("MULTIPLY", h, cg.outputs["wind_amp"], "amp", (x0 + 600, y0))
-    amp = m("MULTIPLY", amp, 0.012, "amp2", (x0 + 720, y0))
+    leafy = bool(_FLUTTER_RE.search(mat.name.lower()))
+    hn = m("DIVIDE", m("MAXIMUM", sep_o.outputs[2], 0.0, "h", (x0 + 360, y0 + 200)), 14.0, "hn0", (x0 + 480, y0 + 200))
+    hn = m("MINIMUM", hn, 1.0, "hn", (x0 + 600, y0 + 200))
+    xy = _new(nt, "ShaderNodeCombineXYZ", "xy", (x0 + 360, y0 + 400))
+    L.new(sep_o.outputs[0], xy.inputs[0]); L.new(sep_o.outputs[1], xy.inputs[1])
+    ln = _new(nt, "ShaderNodeVectorMath", "r", (x0 + 480, y0 + 400)); ln.operation = "LENGTH"
+    L.new(xy.outputs[0], ln.inputs[0])
+    rn = m("MINIMUM", m("DIVIDE", ln.outputs["Value"], 4.0, "rn0", (x0 + 600, y0 + 400)), 1.0, "rn", (x0 + 720, y0 + 400))
+    if leafy:
+        w = m("ADD", m("MULTIPLY", rn, 0.7, "wr", (x0 + 840, y0 + 400)), m("MULTIPLY", hn, 0.3, "wh", (x0 + 840, y0 + 200)),
+              "w", (x0 + 960, y0 + 300))
+    else:
+        w = m("ADD", m("MULTIPLY", m("POWER", rn, 1.5, "rp", (x0 + 840, y0 + 400)), 0.6, "wr", (x0 + 960, y0 + 400)),
+              m("MULTIPLY", m("POWER", hn, 3.0, "hp", (x0 + 840, y0 + 200)), 0.4, "wh", (x0 + 960, y0 + 200)),
+              "w", (x0 + 1080, y0 + 300))
+    amp = m("MULTIPLY", w, cg.outputs["wind_amp"], "amp", (x0 + 600, y0))
+    amp = m("MULTIPLY", amp, 0.12, "amp2", (x0 + 720, y0))
     ph = m("MULTIPLY", sep_w.outputs[0], 0.07, "phx", (x0 + 360, y0 - 250))
     ph = m("ADD", ph, m("MULTIPLY", sep_w.outputs[1], 0.05, "phy", (x0 + 360, y0 - 350)), "ph", (x0 + 480, y0 - 250))
     t = cg.outputs["wind"]
@@ -734,7 +747,7 @@ def _inject_wind(mat, nt, cg, cloth=False):
     comb = _new(nt, "ShaderNodeCombineXYZ", "disp", (x0 + 1200, y0 - 150))
     L.new(dx, comb.inputs[0])
     L.new(dy, comb.inputs[1])
-    if _FLUTTER_RE.search(mat.name.lower()):
+    if leafy:
         fl = m("ADD", m("MULTIPLY", t, 9.0, "ft", (x0 + 600, y0 - 450)),
                m("MULTIPLY", sep_w.outputs[2], 4.0, "fz", (x0 + 600, y0 - 550)), "f0", (x0 + 720, y0 - 450))
         fl = m("ADD", fl, m("MULTIPLY", ph, 60.0, "fp", (x0 + 720, y0 - 550)), "f1", (x0 + 840, y0 - 450))

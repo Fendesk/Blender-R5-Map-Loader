@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender R5 Map Loader",
     "author": "Fendesk",
-    "version": (0, 25, 3),
+    "version": (0, 29, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > R5 Map Loader  |  File > Import",
     "description": "Loads R5Reloaded / Apex map exports (.mprt, .cast, .ent, .vpk, .nut) with instancing, "
@@ -14,8 +14,8 @@ import importlib as _importlib  # noqa: E402
 import sys as _sys  # noqa: E402
 
 _ORDER = ("importer.progress", "formats.placement", "formats.castfile", "formats.castwriter", "formats.vpk",
-          "importer.library", "world.lights", "instancing.regions", "instancing.gn_instancer",
-          "instancing.lod_system", "world.motion", "world.effects", "world.banners", "importer.outliner",
+          "importer.library", "instancing.regions", "instancing.gn_instancer",
+          "instancing.lod_system", "world.motion", "world.effects", "world.banners", "world.maplights", "importer.outliner",
           "instancing.optimize", "instancing.visibility", "world.sky", "world.cycles_setup", "world.camera",
           "interface.properties", "importer.operators", "interface.ui")
 for _n in _ORDER:
@@ -30,9 +30,8 @@ import bpy  # noqa: E402
 
 from .formats import placement, castfile, castwriter  # noqa: E402
 from .importer import library  # noqa: E402
-from .world import lights  # noqa: E402
 from .instancing import regions, gn_instancer, lod_system  # noqa: E402
-from .world import motion, effects, banners  # noqa: E402
+from .world import motion, effects, banners, maplights  # noqa: E402
 from .importer import outliner  # noqa: E402
 from .instancing import optimize, visibility  # noqa: E402
 from .formats import vpk  # noqa: E402
@@ -42,8 +41,8 @@ from .interface import properties  # noqa: E402
 from .importer import operators  # noqa: E402
 from .interface import ui  # noqa: E402
 
-_MODULES = (regions, properties, operators, motion, optimize, visibility, sky, cycles_setup, camera, progress, ui, lights,
-            lod_system, effects, banners, outliner)
+_MODULES = (regions, properties, operators, motion, optimize, visibility, sky, cycles_setup, camera, progress, ui,
+            lod_system, effects, banners, outliner, maplights)
 
 
 def register():

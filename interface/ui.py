@@ -35,6 +35,22 @@ def _icon_header(icon):
     return draw_header
 
 
+class R5_PT_title(_Base, bpy.types.Panel):
+    bl_label = "Blender R5 Map Loader"
+    bl_idname = "R5_PT_title"
+    bl_order = 0
+    bl_options = {"HIDE_HEADER"}
+
+    @classmethod
+    def poll(cls, context):
+        return SIDEBAR[0]
+
+    def draw(self, context):
+        from .. import bl_info
+        v = ".".join(str(x) for x in bl_info["version"])
+        self.layout.label(text=f"{bl_info['name']} {v}", icon="WORLD")
+
+
 class R5_PT_import(_Base, bpy.types.Panel):
     """Import exported maps (r5mex / Legion+ / RSX), entity files and ReMap scripts."""
     bl_label = "Map"
@@ -93,6 +109,10 @@ class R5_PT_import_geometry(_ImportSub, bpy.types.Panel):
         if s.world_split == "TILES":
             col.prop(s, "world_tile_size")
         col.prop(s, "import_skybox")
+        col.prop(s, "import_map_lighting")
+        sub = col.row()
+        sub.enabled = s.import_map_lighting
+        sub.prop(s, "map_lights_shadow_max")
         col.prop(s, "import_ziplines")
 
 
@@ -225,6 +245,7 @@ class R5_PT_regions(_Base, bpy.types.Panel):
     bl_label = "Regions / POI"
     bl_order = 2
     bl_idname = "R5_PT_regions"
+    bl_options = {"DEFAULT_CLOSED"}
     draw_header = _icon_header("SELECT_SUBTRACT")
 
     def draw(self, context):
@@ -276,6 +297,7 @@ class R5_PT_lod(_Base, bpy.types.Panel):
     bl_label = "Performance (LOD & culling)"
     bl_order = 3
     bl_idname = "R5_PT_lod"
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
         self.layout.prop(_settings(context), "use_lod", text="")
@@ -317,7 +339,7 @@ class _LodSub(_Sub):
 class R5_PT_lod_levels(_LodSub, bpy.types.Panel):
     bl_label = "Levels of detail"
     bl_idname = "R5_PT_lod_levels"
-    bl_options = set()
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         s = _settings(context)
@@ -333,7 +355,7 @@ class R5_PT_lod_levels(_LodSub, bpy.types.Panel):
 class R5_PT_lod_culling(_LodSub, bpy.types.Panel):
     bl_label = "Unloading (FPS)"
     bl_idname = "R5_PT_lod_culling"
-    bl_options = set()
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         s = _settings(context)
@@ -389,7 +411,7 @@ class R5_PT_optimize(_Sub, bpy.types.Panel):
 
 
 class R5_PT_sky(_Base, bpy.types.Panel):
-    bl_label = "Sky"
+    bl_label = "Environment"
     bl_order = 4
     bl_idname = "R5_PT_sky"
     bl_options = {"DEFAULT_CLOSED"}
@@ -399,7 +421,7 @@ class R5_PT_sky(_Base, bpy.types.Panel):
         s = _settings(context)
         col = self.layout.column()
         col.prop(s, "sky_mode", text="")
-        if s.sky_mode != "PROCEDURAL":
+        if s.sky_mode not in ("PROCEDURAL", "MAP"):
             label = {"IMAGE": "Panorama", "DOME": "Dome image"}.get(s.sky_mode, "One face")
             col.prop(s, "sky_image", text=label)
             col.prop(s, "sky_image_rotation")
@@ -411,6 +433,8 @@ class R5_PT_sky(_Base, bpy.types.Panel):
                 col.prop(s, "sky_cubemap_y_up")
                 col.prop(s, "sky_panorama_width")
         col.prop(s, "sky_strength")
+        if context.scene.get("r5_sky_dome"):
+            col.prop(s, "skybox_brightness")
         if context.scene.get("r5_sky_fog"):
             col.prop(s, "skybox_fog")
         row = col.row()
@@ -423,6 +447,7 @@ class R5_PT_sky(_Base, bpy.types.Panel):
 
 class _SkySub(_Sub):
     bl_parent_id = "R5_PT_sky"
+    bl_order = 1
 
 
 class R5_PT_sky_sun(_SkySub, bpy.types.Panel):
@@ -570,6 +595,7 @@ class R5_PT_render(_Base, bpy.types.Panel):
     bl_label = "Camera & Render"
     bl_order = 8
     bl_idname = "R5_PT_render"
+    bl_options = {"DEFAULT_CLOSED"}
     draw_header = _icon_header("RENDER_STILL")
 
     def draw(self, context):
@@ -624,7 +650,7 @@ class R5_PT_render_props(_Sub, bpy.types.Panel):
                 box.prop(s, "lod_fade_viewport")
 
 
-CLASSES = (R5_PT_import, R5_PT_import_settings, R5_PT_import_geometry, R5_PT_import_ents, R5_PT_import_cast,
+CLASSES = (R5_PT_title, R5_PT_import, R5_PT_import_settings, R5_PT_import_geometry, R5_PT_import_ents, R5_PT_import_cast,
            R5_PT_import_meshes, R5_PT_import_lods, R5_PT_import_options,
            R5_PT_visibility, R5_PT_models,
            R5_PT_regions, R5_PT_regions_more,

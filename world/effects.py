@@ -686,6 +686,8 @@ def apply_kind(scene, k):
             vals["Size"] = float(fx.leaves_size) * k.size
         _set_inputs(o, vals)
     _set_material_values(bpy.data.materials.get(f"R5_FX_{k.cid}"), tuple(k.color), _kind_strength(k, kd))
+    if k.cid == "leaves":
+        _set_material_values(bpy.data.materials.get(TREE_LEAVES_MAT), (1.0, 1.0, 1.0), _kind_strength(k, kd))
 
 
 def _record_point(rec, kd):
@@ -763,31 +765,39 @@ def build_effects(scene, report=print):
     return n
 
 
+TREE_LEAVES_MAT = "R5_FX_tree_leaves"
+
+
+def _leaf_tint(srgb):
+    from ..formats.castfile import FOLIAGE_SAT
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
+    g = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    return tuple(max(0.0, g + (c - g) * FOLIAGE_SAT) for c in lin)
+
+
 def _foliage_color(key):
-    from ..formats.castfile import _FOLIAGE_RE
-    for c in library.get_model_lods(key)[:1]:
-        for o in c.all_objects:
-            if o.type != "MESH":
-                continue
-            for m in o.data.materials:
-                if m is None or not m.use_nodes or not _FOLIAGE_RE.search(m.name.lower()):
-                    continue
-                img = next((n.image for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None
-                            and n.label in ("albedo", "")), None)
-                if img is None:
-                    continue
-                if "r5_mean" not in img:
-                    try:
-                        w, h = img.size
-                        px = np.empty(w * h * 4, np.float32)
-                        img.pixels.foreach_get(px)
-                        px = px.reshape(-1, 4)[:: max(1, (w * h) // 40000)]
-                        keep = px[px[:, 3] > 0.5] if (px[:, 3] > 0.5).any() else px
-                        img["r5_mean"] = [float(v) for v in keep[:, :3].mean(0)]
-                    except (RuntimeError, ValueError):
-                        img["r5_mean"] = [0.3, 0.35, 0.12]
-                return tuple(img["r5_mean"])
-    return (0.3, 0.33, 0.12)
+    from ..formats.castfile import _FOLIAGE_RE, _LEAVES_RE
+    mats = [m for c in library.get_model_lods(key)[:1] for o in c.all_objects if o.type == "MESH"
+            for m in o.data.materials if m is not None and m.use_nodes]
+    mats = ([m for m in mats if _LEAVES_RE.search(m.name.lower())]
+            or [m for m in mats if _FOLIAGE_RE.search(m.name.lower()) and "bark" not in m.name.lower()])
+    for m in mats:
+        img = next((n.image for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None
+                    and n.label in ("albedo", "")), None)
+        if img is None:
+            continue
+        if "r5_mean" not in img:
+            try:
+                w, h = img.size
+                px = np.empty(w * h * 4, np.float32)
+                img.pixels.foreach_get(px)
+                px = px.reshape(-1, 4)[:: max(1, (w * h) // 40000)]
+                keep = px[px[:, 3] > 0.5] if (px[:, 3] > 0.5).any() else px
+                img["r5_mean"] = [float(v) for v in keep[:, :3].mean(0)]
+            except (RuntimeError, ValueError):
+                img["r5_mean"] = [0.3, 0.35, 0.12]
+        return _leaf_tint(img["r5_mean"])
+    return _leaf_tint((0.3, 0.33, 0.12))
 
 
 def tree_points(scene):
@@ -849,7 +859,7 @@ def build_leaves(scene, report=print):
              "r5_tint": ("FLOAT_VECTOR", tints),
              "r5_life": ("FLOAT", [h / fall / life for h in heights])}
     o = _points_object(scene, "R5_FX_tree_leaves", pts, attrs)
-    _add_modifier(o, particles_group("TUMBLE"), fx_material("R5_FX_leaves", "LEAF"), 3)
+    _add_modifier(o, particles_group("TUMBLE"), fx_material(TREE_LEAVES_MAT, "LEAF"), 3)
     apply_kind(scene, k)
     report(f"Falling leaves: {len(pts)} trees, {len(pts) * fx.leaves_per_tree} leaves in the air"
            f"{f', {len(leaf_fx)} leaf effects' if leaf_fx else ''}")

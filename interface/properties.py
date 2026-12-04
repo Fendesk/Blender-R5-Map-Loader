@@ -5,7 +5,6 @@ from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProp
 from ..instancing import lod_system
 from ..importer import outliner
 from ..instancing.regions import R5_POI
-from ..world.lights import R5_LightCat
 
 
 def _lod_changed(self, context):
@@ -28,6 +27,19 @@ def _sky_changed(self, context):
         sky.update_live(context.scene)
     except Exception as exc:  # noqa: BLE001
         print(f"[R5] sky: {exc}")
+
+
+def _map_lights_changed(self, context):
+    from ..world import maplights
+    try:
+        maplights.apply(context.scene)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[R5] map lights: {exc}")
+
+
+def _skybox_brightness_changed(self, context):
+    from ..importer import operators
+    operators.apply_sky_brightness(context.scene)
 
 
 def _skybox_fog_changed(self, context):
@@ -210,6 +222,11 @@ class R5_Settings(bpy.types.PropertyGroup):
         description="With an .mprt: also load <map>_skybox.mprt next to it (r5mex exports): the distant scenery "
                     "around the map, at the size and place the game shows it (tens of km away). A *_skybox.mprt "
                     "can also be imported on its own")
+    import_map_lighting: BoolProperty(
+        name="In-game lighting", default=True,
+        description="Light the map like the game: a lamp for every light / light_spot entity of the .ent files "
+                    "(neons, street lamps, windows), the sun or moon and the ambient sky light of "
+                    "light_environment, and the map's fog with the lamps glowing in it")
     import_ziplines: BoolProperty(name="Create ziplines", default=True,
                                   description="Create the zipline cables as curves from the .ent files")
     setup_viewport_on_import: BoolProperty(
@@ -369,12 +386,19 @@ class R5_Settings(bpy.types.PropertyGroup):
                ("CUBEMAP", "Cubemap (6 faces)", "6 face images, e.g. a sky cubemap exported with RSX"),
                ("DOME", "In-game sky dome (round image)",
                 "Square image with a round sky: zenith in the centre, horizon on the circle (Apex skybox "
-                "textures)")],
+                "textures)"),
+               ("MAP", "Map lighting (in-game)",
+                "Sun or moon and ambient sky light of the map's light_environment, as the game sets them")],
         default="PROCEDURAL")
     sky_image: StringProperty(name="Image", subtype="FILE_PATH",
                               description="Panorama / HDRI, round sky-dome image, or ONE of the 6 cubemap faces "
                                           "(the others are found next to it)")
     sky_strength: FloatProperty(name="Sky strength", default=1.0, min=0.0, soft_max=10.0, update=_sky_changed)
+    skybox_brightness: FloatProperty(
+        name="Skybox brightness", default=0.5, min=0.0, soft_max=2.0, update=_skybox_brightness_changed,
+        description="Brightness of the skybox's painted sky and cards (drawn unlit). At night the map is only lit "
+                    "by the moon and its lamps: at 1 the painted city and clouds stand out brighter than the 3D "
+                    "scenery")
     skybox_fog: FloatProperty(
         name="Skybox fog", default=1.0, min=0.0, soft_max=2.0, update=_skybox_fog_changed,
         description="The game's fog over the 3D skybox (the map's sky_camera: 50% night blue on E-District): the "
@@ -467,7 +491,23 @@ class R5_Settings(bpy.types.PropertyGroup):
     sky_use_map_sun: BoolProperty(name="Use the map's sun", default=True, update=_use_map_sun_changed,
                                   description="Use light_environment from an .ent file when one was loaded")
     map_sun_json: StringProperty(default="", options={"HIDDEN"})
-    light_cats: CollectionProperty(type=R5_LightCat)
+    map_lights: BoolProperty(name="Map lights", default=False, update=_map_lights_changed,
+                             description="Show the lamps of the map's light entities")
+    map_sky_light: BoolProperty(name="Sky light (moon / sun and ambient)", default=False, update=_sky_changed,
+                                description="Light of the sky: the sun or moon lamp and the ambient light of "
+                                            "light_environment. Off, the map is only lit by its lamps")
+    map_lights_strength: FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=5.0,
+                                       update=_map_lights_changed,
+                                       description="Multiplies the brightness the game gives every lamp")
+    map_lights_shadows: BoolProperty(name="Shadows", default=True, update=_map_lights_changed,
+                                     description="Lamps cast shadows where the game's do (heavier in EEVEE)")
+    map_lights_shadow_max: IntProperty(
+        name="Lamps with shadows", default=48, min=0, soft_max=512,
+        description="Only the brightest lamps cast shadows (used at import). Thousands of shadowed lamps can "
+                    "crash the GPU in EEVEE")
+    map_lights_volume: FloatProperty(name="Glow in fog", default=1.0, min=0.0, soft_max=5.0,
+                                     update=_map_lights_changed,
+                                     description="How much the lamps light the volumetric fog (halos and beams)")
 
     movers_speed: FloatProperty(name="Movers speed", default=1.0, soft_min=0.0, soft_max=5.0, min=-20.0, max=20.0,
                                 update=_movers_speed_changed,
@@ -498,17 +538,14 @@ class R5_Settings(bpy.types.PropertyGroup):
 
 
 def register():
-    bpy.utils.register_class(R5_LightCat)
     bpy.utils.register_class(R5_Settings)
     bpy.types.Scene.r5_settings = bpy.props.PointerProperty(type=R5_Settings)
 
 
-CLASSES = (R5_LightCat, R5_Settings)
+CLASSES = (R5_Settings,)
 
 
 def unregister():
     if hasattr(bpy.types.Scene, "r5_settings"):
         del bpy.types.Scene.r5_settings
     bpy.utils.unregister_class(R5_Settings)
-    if getattr(R5_LightCat, "is_registered", False):
-        bpy.utils.unregister_class(R5_LightCat)

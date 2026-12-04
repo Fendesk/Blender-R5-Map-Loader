@@ -135,10 +135,11 @@ class EntInfo:
     def __init__(self):
         self.brush = {}
         self.rotators = []
-        self.lights = []
+        self.light_records = []
         self.effects = []
         self.fog_controllers = []
         self.fog_volumes = []
+        self.sun = {}
 
 
 def _ent_files(paths):
@@ -172,6 +173,8 @@ def _scan_entities(paths):
             if "link_guid" in kv:
                 by_guid[kv["link_guid"]] = kv
             cls = kv.get("classname", "")
+            if cls == "light_environment" and not info.sun:
+                info.sun = dict(kv)
             if cls == "env_fog_controller":
                 info.fog_controllers.append(kv)
             elif cls == "fog_volume":
@@ -182,11 +185,8 @@ def _scan_entities(paths):
                 if rec:
                     info.effects.append(rec)
             if cls in ("light", "light_spot") and "_light" in kv:
-                rgb = placement._vec(kv["_light"], 4, 255.0)[:3]
-                lin = tuple(max(0.0, min(1.0, c / 255.0)) ** 2.2 for c in rgb)
-                if max(lin) > 0:
-                    m = max(lin)
-                    info.lights.append((origin, tuple(c / m for c in lin)))
+                from ..world import maplights
+                info.light_records.append(maplights.record(kv, origin))
             axis = kv.get("rotation_axis", "").lower()
             if cls == "script_mover_lightweight" and axis in _ROT_AXES:
                 try:
@@ -255,9 +255,6 @@ def _store_entities(scene, info, unit, offset, area=None):
     rots = list(merged.values())
     if rots:
         scene["apx_rotators"] = json.dumps(rots)
-    if info.lights:
-        a = np.array([list(np.array(o) * unit - off) + list(c) for o, c in info.lights], dtype=np.float32)
-        scene["apx_map_lights"] = a.ravel().tolist()
 
 
 _FAR_MODEL_RE = re.compile(r"(^|/)(vistas?|skybox)/|_se$|(^|_)skybox(_|$)")
@@ -367,12 +364,12 @@ def _clear_effects(scene):
 
 
 def clear_map(context):
-    from ..world import lights, motion
+    from ..world import maplights, motion
     scene = context.scene
     s = scene.r5_settings
     if context.object and context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
-    for step in (lambda: motion.disable_movers(scene), lambda: lights.clear(scene),
+    for step in (lambda: motion.disable_movers(scene), lambda: maplights.clear(scene),
                  lambda: regions.clear_region(scene), lambda: _clear_effects(scene)):
         try:
             step()
@@ -401,7 +398,7 @@ def clear_map(context):
     bpy.data.batch_remove([d for d in datas if d.users == 0])
     bpy.data.batch_remove([m for m in bpy.data.materials if m.users == 0])
     bpy.data.batch_remove([i for i in bpy.data.images if i.users == 0])
-    for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx", "r5_sky_fog"):
+    for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx", "r5_sky_fog", "r5_map_fog", "r5_fog_init", "r5_sky_dome"):
         if k in scene:
             del scene[k]
     s.pois.clear()
@@ -553,6 +550,8 @@ def _import_map(context, paths, report, poi, poi_scale):
         return Vector((0, 0, 0))
 
     ents = _scan_entities(world_paths + place_paths) if (world_paths or place_paths) else EntInfo()
+    if ents.sun and not sun:
+        sun.update(ents.sun)
     brush = ents.brush
 
     sky_pl = [p for sp in sky_paths for p in placement.parse_mprt(sp)]
@@ -606,6 +605,12 @@ def _import_map(context, paths, report, poi, poi_scale):
         report(f"Map moved {-offset.z:+.1f} m in Z: its lowest point sits on the ground grid (Z = 0)")
     if not sky_only:
         _store_entities(scene, ents, unit, offset, area)
+        if s.import_map_lighting and ents.light_records:
+            from ..world import maplights
+            n_ml = maplights.build(scene, ents.light_records, unit, offset, area)
+            if n_ml:
+                report(f"In-game lighting: {n_ml:,} lamps from the map's light entities "
+                       f"(off: Environment > In-game lighting)")
 
     progress.stage("Map geometry", 0.70, 0.85)
     rotor_brushes = {n for r in ents.rotators for n in r["brushes"]}
@@ -655,6 +660,9 @@ def _import_map(context, paths, report, poi, poi_scale):
             far = max(float(np.linalg.norm(np.array(it[0][:]))) + library.model_radius(key) * it[2] for it in items)
             o["apx_sky_far"] = far
         n_dome = _skybox_backdrop(groups, available, {placement.model_key(p.model) for p in placements}, offset)
+        if n_dome:
+            scene["r5_sky_dome"] = True
+            apply_sky_brightness(scene)
         report(f"Skybox: {n_sky} vista props ({os.path.basename(sky_paths[0])})"
                f"{f', {n_dome} sky dome(s) drawn unlit' if n_dome else ''}")
         fog = sky_camera_fog(sky_paths + place_paths + world_paths, unit)
@@ -668,7 +676,7 @@ def _import_map(context, paths, report, poi, poi_scale):
                     o["r5_sky_fog_max"] = fog["max"]
             scene["r5_sky_fog"] = True
             apply_sky_fog(scene)
-            report(f"Skybox fog of the map: {fog['max'] * 100:.0f}% (Sky > Skybox fog)")
+            report(f"Skybox fog of the map: {fog['max'] * 100:.0f}% (Environment > Skybox fog)")
 
     if ziplines and s.import_ziplines:
         map_name = _map_name(place_paths[0]) if place_paths else "map"
@@ -687,6 +695,14 @@ def _import_map(context, paths, report, poi, poi_scale):
         s.sky_sun_color = sky.default_sun_color(s)
         if s.sky_use_map_sun:
             _props.sync_sun_sliders(s)
+        if s.import_map_lighting and not sky_only:
+            try:
+                if sky.use_map_lighting(scene):
+                    env = sky.map_environment(s)
+                    report(f"In-game sky: sun {env['sun_strength']:.2f}, ambient {env['ambient_strength']:.2f}"
+                           f"{', map fog on' if s.sky_fog else ''}")
+            except Exception as exc:  # noqa: BLE001
+                report(f"In-game sky: {exc}")
     progress.stage("Finishing (viewport, movers, LODs)", 0.96, 1.0)
     regions.get_region(scene)
     regions.ensure_clip_modifiers(scene)
@@ -827,6 +843,15 @@ def sky_camera_fog(paths, unit):
             return {"max": dens, "start": max(num("fogdistoffset"), 0.0) * unit,
                     "half": (hb + (ht - hb) * k) * unit, "color": color}
     return None
+
+
+def apply_sky_brightness(scene):
+    v = scene.r5_settings.skybox_brightness
+    for m in bpy.data.materials:
+        if m.get("r5_unlit") and m.node_tree:
+            n = m.node_tree.nodes.get("R5_Unlit")
+            if n is not None and abs(n.inputs["Strength"].default_value - v) > 1e-6:
+                n.inputs["Strength"].default_value = v
 
 
 def apply_sky_fog(scene):
@@ -1105,7 +1130,7 @@ class R5_OT_import_map(bpy.types.Operator, ImportHelper):
         description="Enlarge / shrink the imported area around the POI")
     replace: BoolProperty(
         name="Replace the loaded map", default=False, options={"SKIP_SAVE"},
-        description="Remove the map already in the file (props, geometry, skybox, models, city lights, POIs) "
+        description="Remove the map already in the file (props, geometry, skybox, models, map lights, POIs) "
                     "before importing this one. Sky and render settings are kept. Ctrl+Z restores it")
 
     def draw(self, context):
@@ -1131,6 +1156,9 @@ class R5_OT_import_map(bpy.types.Operator, ImportHelper):
         col.prop(s, "ent_files")
         col.prop(s, "import_world")
         col.prop(s, "import_skybox")
+        col.prop(s, "import_map_lighting")
+        if s.import_map_lighting:
+            col.prop(s, "map_lights_shadow_max")
         col.prop(s, "world_split")
         col.prop(s, "unit_scale")
         col.prop(s, "axis_correction")

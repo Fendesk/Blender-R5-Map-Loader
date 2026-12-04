@@ -80,6 +80,11 @@ def _sun(scene, s):
         sun = bpy.data.objects.new(SUN, bpy.data.lights.new(SUN, "SUN"))
     if sun.name not in scene.collection.objects:
         scene.collection.objects.link(sun)
+    hide = not sky_light_on(scene)
+    if sun.hide_viewport != hide:
+        sun.hide_viewport = hide
+    if sun.hide_render != hide:
+        sun.hide_render = hide
     elev, azim = sun_angles(s)
     sun.data.energy = s.sky_sun_strength
     sun.data.color = tuple(s.sky_sun_color)
@@ -427,6 +432,9 @@ def map_fog_record(kv, unit, offset_z):
             "glow": m * max(0.0, f("fogcolorstrength", 1.0)) / 0.92}
 
 
+FOG_ACROSS = 0.6
+
+
 def fog_from_map(scene):
     import json
     raw = scene.get("r5_map_fog")
@@ -455,7 +463,10 @@ def fog_from_map(scene):
     ref = math.sqrt(near * max(span, near))
     frac = fog["max"] * (1.0 - 2.0 ** (-max(ref - fog["start"], 0.0) / hd))
     frac = max(0.0, min(0.95, frac))
-    s["sky_fog_density"] = -math.log(1.0 - frac) / ref if frac > 0 else 0.0
+    dens = -math.log(1.0 - frac) / ref if frac > 0 else 0.0
+    across = max(math.hypot(x1 - x0, y1 - y0), 1.0)
+    cap = -math.log(1.0 - min(0.95, max(fog["max"], 0.0) * FOG_ACROSS)) / across
+    s["sky_fog_density"] = min(dens, cap)
     s["sky_fog_glow"] = fog.get("glow", 0.0)
     if hb < ht * 0.95 and zt - zb > 1.0:
         thick, above = 0.35 * (zt - zb), hb / ht
@@ -468,9 +479,70 @@ def fog_from_map(scene):
     return True
 
 
+def map_environment(s):
+    from . import maplights
+    if not s.map_sun_json:
+        return None
+    try:
+        return maplights.environment(json.loads(s.map_sun_json))
+    except (ValueError, TypeError):
+        return None
+
+
+def setup_map(scene):
+    s = scene.r5_settings
+    env = map_environment(s) or {"ambient_color": (0.6, 0.7, 1.0), "ambient_strength": 0.05}
+    w, nt, bg = _world(scene)
+    N, L = nt.nodes, nt.links
+    amb = N.new("ShaderNodeRGB"); amb.location = (300, 0); amb.name = "R5_Map_Ambient"
+    a = env["ambient_strength"]
+    c = [v * a for v in env["ambient_color"]]
+    amb.outputs[0].default_value = (c[0], c[1], c[2], 1.0)
+    on = N.new("ShaderNodeValue"); on.location = (300, -200); on.name = on.label = "R5_Map_SkyOn"
+    on.outputs[0].default_value = 1.0 if s.map_sky_light else 0.0
+    lp = N.new("ShaderNodeLightPath"); lp.location = (300, 300)
+    mx = N.new("ShaderNodeMath"); mx.operation = "MAXIMUM"; mx.location = (550, 100)
+    L.new(lp.outputs["Is Camera Ray"], mx.inputs[0]); L.new(on.outputs[0], mx.inputs[1])
+    sc = N.new("ShaderNodeVectorMath"); sc.operation = "SCALE"; sc.location = (800, 0)
+    L.new(amb.outputs[0], sc.inputs[0]); L.new(mx.outputs[0], sc.inputs["Scale"])
+    return _finish(scene, w, nt, bg, sc.outputs[0], 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], "MAP")
+
+
+def sky_light_on(scene):
+    w, mode = _current(scene)
+    return mode != "MAP" or scene.r5_settings.map_sky_light
+
+
+def use_map_lighting(scene, fog=True):
+    s = scene.r5_settings
+    env = map_environment(s)
+    if env is None:
+        return False
+    from ..interface import properties as _props
+    s["sky_sun_color"] = tuple(env["sun_color"])
+    s["sky_sun_strength"] = env["sun_strength"]
+    s["sky_add_sun"] = True
+    s["sky_use_map_sun"] = True
+    s["sky_strength"] = 1.0
+    s["sky_mode"] = 4
+    s["sky_atmosphere"] = False
+    _props.sync_sun_sliders(s)
+    ee = getattr(scene, "eevee", None)
+    if ee is not None and hasattr(ee, "shadow_pool_size"):
+        try:
+            if int(ee.shadow_pool_size) < 1024:
+                ee.shadow_pool_size = "1024"
+        except (TypeError, ValueError):
+            pass
+    if fog and scene.get("r5_map_fog") and fog_from_map(scene):
+        scene["r5_fog_init"] = True
+    setup_map(scene)
+    return True
+
+
 def _finish(scene, w, nt, bg, color, mean_lum, mode):
     s = scene.r5_settings
-    if s.sky_atmosphere and mode != "PROCEDURAL":
+    if s.sky_atmosphere and mode not in ("PROCEDURAL", "MAP"):
         color = _atmosphere(nt, color, s, mean_lum)
     nt.links.new(color, bg.inputs["Color"])
     bg.inputs["Strength"].default_value = s.sky_strength
@@ -744,6 +816,8 @@ def refresh(scene):
     path = bpy.path.abspath(s.sky_image) if s.sky_image else ""
     if mode == "PROCEDURAL":
         setup_procedural(scene)
+    elif mode == "MAP":
+        setup_map(scene)
     elif mode == "DOME" and os.path.isfile(path):
         setup_dome(scene, path)
     elif mode == "IMAGE" and os.path.isfile(path):
@@ -760,7 +834,7 @@ def update_live(scene):
         _fog_object(scene, s)
         return
     nodes = w.node_tree.nodes
-    want_atmo = s.sky_atmosphere and mode != "PROCEDURAL"
+    want_atmo = s.sky_atmosphere and mode not in ("PROCEDURAL", "MAP")
     if ("R5_Atmo_Sky" in nodes) != want_atmo:
         refresh(scene)
         return
@@ -778,6 +852,9 @@ def update_live(scene):
     n = nodes.get("R5_Bg")
     if n is not None:
         n.inputs["Strength"].default_value = s.sky_strength
+    n = nodes.get("R5_Map_SkyOn")
+    if n is not None:
+        n.outputs[0].default_value = 1.0 if s.map_sky_light else 0.0
     n = nodes.get("R5_Rot")
     if n is not None:
         n.inputs["Angle"].default_value = math.radians(s.sky_image_rotation)
@@ -803,6 +880,9 @@ class R5_OT_setup_sky(bpy.types.Operator):
         try:
             if s.sky_mode == "PROCEDURAL":
                 setup_procedural(scene)
+            elif s.sky_mode == "MAP":
+                if not use_map_lighting(scene, fog=False):
+                    setup_map(scene)
             elif s.sky_mode in ("IMAGE", "DOME"):
                 path = bpy.path.abspath(s.sky_image)
                 if not os.path.isfile(path):
