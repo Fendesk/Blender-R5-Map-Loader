@@ -62,7 +62,11 @@ mp_rr_desertlands_hu/
 > - Scale: 1 game unit = 0.0254 m.
 
 ## Supported maps
-
+🔴 not working\
+🟡 work in progress\
+🟢 working\
+🟣 coming soon 
+### Retail, R5R and R5F maps
 Map (+alt versions) | Geometry | Props | Textures | Skybox | Lights | Atmospheric | Movers and Animations | Effects
 --- | --- | --- | --- | --- | --- | --- | --- | ---
 `mp_rr_district` | 🟢 | 🟢 | 🟢 | 🟡 | 🟡 | 🟡 | 🟢 | 🟢
@@ -81,8 +85,8 @@ Map (+alt versions) | Geometry | Props | Textures | Skybox | Lights | Atmospheri
 `mp_rr_tropic_island_mu2` / `_hopscotch ; _landscape` | 🟡 | 🟡 | 🟡 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴
 `mp_rr_canyonlands_hu_avt` | 🟡 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴
 
-
-🔴 not working\
-🟡 work in progress\
-🟢 working\
-🟣 coming soon 
+### Custom ReMap (R5R) maps
+File type | Props | Textures | Highlights and effects | Movers | Scripts | Triggers | Buttons | Text
+--- | --- | --- | --- | --- | --- | --- | --- | ---
+`.nut` | 🟢 | 🟢 | 🟡 | 🟢 | 🟡 | 🟢 | 🟡 | 🟢
+`.json` | 🟣 | 🟣 | 🟣 | 🔴 | 🔴 | 🔴 | 🔴 | 🔴
