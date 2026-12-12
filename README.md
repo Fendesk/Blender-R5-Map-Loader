@@ -69,9 +69,9 @@ mp_rr_desertlands_hu/
 ### Retail, R5R and R5F maps
 Map (+alt versions) | Geometry | Props | Textures | Skybox | Lights | Atmospheric | Movers and Animations | Effects
 --- | --- | --- | --- | --- | --- | --- | --- | ---
-`mp_rr_district` | 🟢 | 🟢 | 🟢 | 🟡 | 🟡 | 🟡 | 🟢 | 🟢
-`mp_rr_district_mu1` / `_night ; _uh` | 🟢 | 🟡 | 🟡 | 🟢 | 🟡 | 🟡 | 🟢 | 🟢
-`mp_rr_olympus_mu3` `_uh ; _uh_snapback ; _uh_winter` | 🟢 | 🟢 | 🟡 | 🟢 | 🟡 | 🟡 | 🟢 | 🟡
+`mp_rr_district` | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟢
+`mp_rr_district_mu1` / `_night ; _uh` | 🟢 | 🟡 | 🟡 | 🟢 | 🟢 | 🟡 | 🟢 | 🟢
+`mp_rr_olympus_mu3` `_uh ; _uh_snapback ; _uh_winter` | 🟢 | 🟢 | 🟢 | 🟢 | 🟢 | 🟡 | 🟢 | 🟡
 `mp_rr_canyonlands_staging` | 🟢 | 🟢 | 🟡 | 🟢 | 🟡 | 🟡 | 🟢 | 🟡
 `mp_rr_canyonlands_staging_mu1` | 🟢 | 🟢 | 🟡 | 🟢 | 🟡 | 🟡 | 🟢 | 🟡
 `mp_rr_desertlands_64k_x_64k` / `_mv ; _nx ; _tt` | 🟢 | 🟢 | 🟢 | 🟡 | 🟡 | 🟡 | 🟣 | 🟡
