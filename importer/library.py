@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -423,3 +424,101 @@ def _axis_correction(mode):
     if mode == "Z180":
         return Matrix.Rotation(math.radians(180), 4, "Z")
     return Matrix.Identity(4)
+
+
+SKIN_TAG = "apx_skin_of"
+
+
+def skin_key(key, skin):
+    return f"{key}__skin{skin}"
+
+
+def skin_table(files):
+    if not files:
+        return None
+    first = files[min(files)]
+    d = os.path.dirname(first)
+    stem = re.sub(r"_LOD\d+$", "", os.path.splitext(os.path.basename(first))[0], flags=re.IGNORECASE)
+    path = os.path.join(d, f"{stem}_skins.json")
+    if not os.path.isfile(long_path(path)):
+        return None
+    try:
+        with open(long_path(path), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for sk in data.get("skins") or []:
+        try:
+            out[int(sk.get("index", -1))] = {str(a): str(b) for a, b in (sk.get("materials") or {}).items()}
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return out, d
+
+
+def ensure_skin(key, skin, files, settings, scene):
+    vkey = skin_key(key, skin)
+    if get_model_lods(vkey):
+        return vkey
+    found = skin_table(files)
+    if not found:
+        return None
+    table, model_dir = found
+    swap = {a: b for a, b in (table.get(skin) or {}).items() if a.lower() != b.lower()}
+    base_lods = get_model_lods(key)
+    if not swap or not base_lods:
+        return None
+    from ..formats import castfile
+    lower = {a.lower(): b for a, b in swap.items()}
+    cache = {}
+
+    def variant(mat):
+        if mat is None:
+            return None
+        name = re.sub(r"\.\d{3}$", "", mat.name).lower()
+        target = lower.get(name)
+        if target is None:
+            return mat
+        if target not in cache:
+            cache[target] = castfile.skin_material(target, name, model_dir, settings) or mat
+        return cache[target]
+
+    src_root = bpy.data.collections.get(key)
+    root = bpy.data.collections.new(vkey)
+    get_library_collection(scene).children.link(root)
+    if src_root is not None:
+        for k in ("apx_radius", "apx_bmin", "apx_bmax", GROUP_KEY):
+            if k in src_root:
+                root[k] = src_root[k]
+    root[SKIN_TAG] = key
+    meshes = {}
+    for i, base in enumerate(base_lods):
+        col = bpy.data.collections.new(lod_collection_name(vkey, i))
+        root.children.link(col)
+        if "apx_radius" in base:
+            col["apx_radius"] = base["apx_radius"]
+        for o in base.all_objects:
+            data = o.data
+            if o.type == "MESH" and data is not None:
+                if data.name not in meshes:
+                    me = data.copy()
+                    for j, m in enumerate(me.materials):
+                        me.materials[j] = variant(m)
+                    meshes[data.name] = me
+                data = meshes[data.name]
+            n = bpy.data.objects.new(f"{vkey}_{o.name}", data)
+            n.matrix_world = o.matrix_world
+            for k in o.keys():
+                n[k] = o[k]
+            col.objects.link(n)
+    bsrc = bounds_collection(key)
+    if bsrc is not None:
+        bcol = bpy.data.collections.new(f"{vkey}__BOUNDS")
+        root.children.link(bcol)
+        for o in bsrc.objects:
+            b = bpy.data.objects.new(o.name + "_skin", o.data)
+            b.display_type = "BOUNDS"
+            b.hide_render = True
+            bcol.objects.link(b)
+    RADIUS[vkey] = model_radius(key)
+    return vkey

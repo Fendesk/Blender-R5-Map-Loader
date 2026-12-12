@@ -29,6 +29,25 @@ def _sky_changed(self, context):
         print(f"[R5] sky: {exc}")
 
 
+PROCEDURAL_SKY_STRENGTH = 0.04
+
+
+def _sky_mode_changed(self, context):
+    v = self.sky_strength
+    if self.sky_mode == "PROCEDURAL" and abs(v - 1.0) < 1e-6:
+        self["sky_strength"] = PROCEDURAL_SKY_STRENGTH
+    elif self.sky_mode != "PROCEDURAL" and abs(v - PROCEDURAL_SKY_STRENGTH) < 1e-6:
+        self["sky_strength"] = 1.0
+
+
+def _map_sky_light_changed(self, context):
+    from ..world import sky
+    try:
+        sky.apply_sky_light(context.scene)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[R5] sky light: {exc}")
+
+
 def _map_lights_changed(self, context):
     from ..world import maplights
     try:
@@ -389,11 +408,12 @@ class R5_Settings(bpy.types.PropertyGroup):
                 "textures)"),
                ("MAP", "Map lighting (in-game)",
                 "Sun or moon and ambient sky light of the map's light_environment, as the game sets them")],
-        default="PROCEDURAL")
+        default="PROCEDURAL", update=_sky_mode_changed)
     sky_image: StringProperty(name="Image", subtype="FILE_PATH",
                               description="Panorama / HDRI, round sky-dome image, or ONE of the 6 cubemap faces "
                                           "(the others are found next to it)")
-    sky_strength: FloatProperty(name="Sky strength", default=1.0, min=0.0, soft_max=10.0, update=_sky_changed)
+    sky_strength: FloatProperty(name="Sky strength", default=PROCEDURAL_SKY_STRENGTH, min=0.0, soft_max=10.0,
+                                update=_sky_changed)
     skybox_brightness: FloatProperty(
         name="Skybox brightness", default=0.5, min=0.0, soft_max=2.0, update=_skybox_brightness_changed,
         description="Brightness of the skybox's painted sky and cards (drawn unlit). At night the map is only lit "
@@ -493,9 +513,11 @@ class R5_Settings(bpy.types.PropertyGroup):
     map_sun_json: StringProperty(default="", options={"HIDDEN"})
     map_lights: BoolProperty(name="Map lights", default=False, update=_map_lights_changed,
                              description="Show the lamps of the map's light entities")
-    map_sky_light: BoolProperty(name="Sky light (moon / sun and ambient)", default=False, update=_sky_changed,
-                                description="Light of the sky: the sun or moon lamp and the ambient light of "
-                                            "light_environment. Off, the map is only lit by its lamps")
+    map_sky_light: BoolProperty(name="Sky light (moon / sun and ambient)", default=False,
+                                update=_map_sky_light_changed,
+                                description="Light of the sky as the game sets it: the sun or moon lamp and the "
+                                            "ambient light of light_environment. Off, the procedural sky lights "
+                                            "the map")
     map_lights_strength: FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=5.0,
                                        update=_map_lights_changed,
                                        description="Multiplies the brightness the game gives every lamp")

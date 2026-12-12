@@ -18,6 +18,7 @@ class Placement:
     classname: str = ""
     name: str = ""
     extra: dict = None
+    skin: int = 0
 
 
 @dataclass
@@ -186,6 +187,10 @@ def _from_dict(d):
         scale = float(scale if not isinstance(scale, (list, tuple)) else scale[0])
     except (TypeError, ValueError):
         scale = 1.0
+    try:
+        skin = int(float(d.get("skin", 0) or 0))
+    except (TypeError, ValueError):
+        skin = 0
     return Placement(
         model=model,
         origin=_vec(d.get("origin", "0 0 0")),
@@ -193,6 +198,7 @@ def _from_dict(d):
         scale=scale if scale > 0 else 1.0,
         classname=str(d.get("classname", "")),
         name=str(d.get("targetname", d.get("name", ""))),
+        skin=max(skin, 0),
     )
 
 
@@ -244,7 +250,33 @@ def parse_mprt(path):
         off = end + 1 + rec.size
         scale = v[6] if has_scale and v[6] > 0 else 1.0
         out.append(Placement(name, (v[0], v[1], v[2]), (v[4], v[5], v[3]), scale, "prop_static"))
+    _apply_skins(path, out)
     return out
+
+
+def _apply_skins(path, out):
+    side = os.path.splitext(path)[0] + "_props.json"
+    if not os.path.isfile(long_path(side)):
+        return 0
+    try:
+        with open(long_path(side), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        skins = (d.get("fields") or {}).get("skin")
+        models = d.get("models") or []
+        idx = (d.get("fields") or {}).get("model")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    if not isinstance(skins, list) or len(skins) != len(out):
+        return 0
+    n = 0
+    for i, (p, sk) in enumerate(zip(out, skins)):
+        if not sk:
+            continue
+        if isinstance(idx, list) and i < len(idx) and 0 <= idx[i] < len(models)                 and model_key(models[idx[i]]) != model_key(p.model):
+            continue
+        p.skin = int(sk)
+        n += 1
+    return n
 
 
 _NUT_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")

@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import struct
@@ -260,7 +261,7 @@ def _image_luma(img):
 _BM_RE = re.compile(r"_bm($|_)")
 _BM_OVERLAY_RE = re.compile(r"transparent|decal|_b2t($|_)|_bt($|_)")
 
-MAT_VERSION = 28
+MAT_VERSION = 32
 
 
 def material_group(name):
@@ -821,6 +822,17 @@ def image_alpha_used(img):
     return used
 
 
+_STAR_RE = re.compile(r"(^|_)stars?\d*($|_)")
+SKY_ADDITIVE_LUM = 0.04
+
+
+def is_additive_sky(name, alb):
+    if _STAR_RE.search(name.lower()):
+        return True
+    st = _img_stats(alb.image) if alb is not None else None
+    return st is not None and float(st[0] @ np.array([0.3, 0.59, 0.11], np.float32)) < SKY_ADDITIVE_LUM
+
+
 def make_unlit(mat, drop_tint=False, vc_alpha=False):
     if mat is None or not mat.use_nodes or mat.get("r5_unlit"):
         return False
@@ -884,11 +896,26 @@ def make_unlit(mat, drop_tint=False, vc_alpha=False):
             L.new(a_out, m.inputs[0]); L.new(t, m.inputs[1])
             a_out = m.outputs[0]
         tr = N.new("ShaderNodeBsdfTransparent"); tr.location = (em.location.x, em.location.y + 150)
-        mix = N.new("ShaderNodeMixShader"); mix.name = "R5_Unlit_Alpha"; mix.location = (em.location.x + 200, em.location.y)
-        L.new(a_out, mix.inputs[0])
-        L.new(tr.outputs[0], mix.inputs[1])
-        L.new(em.outputs[0], mix.inputs[2])
-        shader = mix.outputs[0]
+        if is_additive_sky(mat.name, alb):
+            sc = N.new("ShaderNodeVectorMath"); sc.operation = "SCALE"
+            sc.location = (em.location.x - 200, em.location.y - 150)
+            if em.inputs["Color"].links:
+                L.new(em.inputs["Color"].links[0].from_socket, sc.inputs[0])
+            else:
+                sc.inputs[0].default_value = em.inputs["Color"].default_value[:3]
+            L.new(a_out, sc.inputs["Scale"])
+            L.new(sc.outputs[0], em.inputs["Color"])
+            add = N.new("ShaderNodeAddShader"); add.name = "R5_Unlit_Alpha"; add.location = (em.location.x + 200, em.location.y)
+            L.new(tr.outputs[0], add.inputs[0])
+            L.new(em.outputs[0], add.inputs[1])
+            shader = add.outputs[0]
+            mat["r5_sky_additive"] = True
+        else:
+            mix = N.new("ShaderNodeMixShader"); mix.name = "R5_Unlit_Alpha"; mix.location = (em.location.x + 200, em.location.y)
+            L.new(a_out, mix.inputs[0])
+            L.new(tr.outputs[0], mix.inputs[1])
+            L.new(em.outputs[0], mix.inputs[2])
+            shader = mix.outputs[0]
         _set_render_method(mat, "BLENDED")
         if hasattr(mat, "use_transparency_overlap"):
             mat.use_transparency_overlap = True
@@ -991,6 +1018,9 @@ def is_energy_material(name):
 _GLOW_RE = re.compile(r"hologram|(^|_)holo(_|$)|holo_(cast|fill|glow|scan)|projection|neon_?glow|(^|_)glow(_|$)|"
                       r"magnet_(beam|energy|glow)|(hover|siphon|magnet)_energy|gravity_cannon|electric_mat")
 _NOT_GLOW_RE = re.compile(r"projector|_frame|_stand|monitor_arm|_base_metal")
+
+
+_GLOW_SURFACE_RE = re.compile(r"leaves|leaf|foliage|bark|(^|_)tree_")
 
 
 def is_glow_material(name):
@@ -1203,6 +1233,48 @@ def _scale_socket(nt, sock, f, loc):
         sock.default_value *= f
 
 
+GLOSS_DEFAULT = 0.999
+
+
+def _const(c, key, sl):
+    v = c.get(key)
+    if not isinstance(v, (list, tuple)) or len(v) < sl.stop:
+        return None
+    try:
+        out = [float(x) for x in v[sl]]
+    except (TypeError, ValueError):
+        return None
+    return out if all(math.isfinite(x) for x in out) else None
+
+
+def _layer_factor(nt):
+    for n in nt.nodes:
+        if n.type != "MIX" or getattr(n, "data_type", "RGBA") != "RGBA":
+            continue
+        a, b = _sock(n.inputs, "A_Color"), _sock(n.inputs, "B_Color")
+        if a is None or b is None or not a.links or not b.links:
+            continue
+        na, nb = a.links[0].from_node, b.links[0].from_node
+        if na.type == "TEX_IMAGE" and nb.type == "TEX_IMAGE" and na.image and nb.image                 and "albedo2" in nb.image.name.lower() and "albedo2" not in na.image.name.lower():
+            f = _sock(n.inputs, "Factor_Float")
+            return f.links[0].from_socket if f is not None and f.links else None
+    return None
+
+
+def _tint_layers(nt, sock, rgb0, rgb1, fac, loc):
+    if not sock.is_linked:
+        return
+    blend = _mix_rgba(nt, (loc[0] - 200, loc[1]), "MIX")
+    nt.links.new(fac, _sock(blend.inputs, "Factor_Float"))
+    _sock(blend.inputs, "A_Color").default_value = (*rgb0, 1.0)
+    _sock(blend.inputs, "B_Color").default_value = (*rgb1, 1.0)
+    m = _mix_rgba(nt, loc, "MULTIPLY")
+    _sock(m.inputs, "Factor_Float").default_value = 1.0
+    nt.links.new(sock.links[0].from_socket, _sock(m.inputs, "A_Color"))
+    nt.links.new(_sock(blend.outputs, "Result_Color"), _sock(m.inputs, "B_Color"))
+    nt.links.new(_sock(m.outputs, "Result_Color"), sock)
+
+
 def apply_material_params(mat):
     if mat is None or mat.get("r5_params") or not MATERIAL_PARAMS:
         return
@@ -1221,6 +1293,20 @@ def apply_material_params(mat):
     nt = mat.node_tree
     et, at = _vec3(p.get("emissive_tint")), _vec3(p.get("albedo_tint"))
     es = p.get("emissive_strength")
+    c = p.get("constants") or {}
+    a0 = _const(c, "c_zUpBlendingVertexAlphaAndL0_albedoTint", slice(1, 4))
+    a1 = _const(c, "c_L0_perfGlossAndL1_albedoTint", slice(1, 4))
+    e0 = _const(c, "c_depthBlendScalarAndL0_emissiveTint", slice(1, 4))
+    e1 = _const(c, "c_L1_perfGlossAndL1_emissiveTint", slice(1, 4))
+    g0 = _const(c, "c_L0_perfGlossAndL1_albedoTint", slice(0, 1))
+    g1 = _const(c, "c_L1_perfGlossAndL1_emissiveTint", slice(0, 1))
+    if g0 and g0[0] >= GLOSS_DEFAULT:
+        g0 = None
+    if et and mat.get("r5_emissive_full") and max(et) > DISPLAY_GLOW:
+        et = [c * DISPLAY_GLOW / max(et) for c in et]
+    fac = _layer_factor(nt)
+    layered_a = fac is not None and a0 and a1 and any(abs(x - y) > 1e-4 for x, y in zip(a0, a1))
+    layered_e = fac is not None and e0 and e1 and any(abs(x - y) > 1e-4 for x, y in zip(e0, e1))
     for n in list(nt.nodes):
         x, y = n.location
         if n.type == "EMISSION":
@@ -1229,11 +1315,26 @@ def apply_material_params(mat):
             if isinstance(es, (int, float)):
                 _scale_socket(nt, n.inputs["Strength"], float(es), (x - 200, y - 300))
         elif n.type == "BSDF_PRINCIPLED":
-            if at and not mat.get("r5_water"):
+            if layered_a and not mat.get("r5_water"):
+                _tint_layers(nt, n.inputs["Base Color"], a0, a1, fac, (x - 200, y + 150))
+            elif at and not mat.get("r5_water"):
                 _tint_socket(nt, n.inputs["Base Color"], at, (x - 200, y + 150))
             key = "Emission Color" if "Emission Color" in n.inputs else "Emission"
-            if et and n.inputs[key].is_linked:
+            if layered_e and n.inputs[key].is_linked:
+                _tint_layers(nt, n.inputs[key], e0, e1, fac, (x - 200, y - 150))
+                mat["r5_layer_emissive"] = True
+            elif et and n.inputs[key].is_linked:
                 _tint_socket(nt, n.inputs[key], et, (x - 200, y - 150))
+            rough = n.inputs["Roughness"]
+            if g0 and not rough.is_linked and not mat.get("r5_water") and not mat.get("r5_glass"):
+                if fac is not None and g1 and g1[0] < GLOSS_DEFAULT:
+                    blend = nt.nodes.new("ShaderNodeMapRange"); blend.location = (x - 200, y - 450)
+                    nt.links.new(fac, blend.inputs["Value"])
+                    blend.inputs["To Min"].default_value = 1.0 - g0[0]
+                    blend.inputs["To Max"].default_value = 1.0 - g1[0]
+                    nt.links.new(blend.outputs["Result"], rough)
+                else:
+                    rough.default_value = min(max(1.0 - g0[0], 0.0), 1.0)
             if isinstance(es, (int, float)) and "Emission Strength" in n.inputs:
                 _scale_socket(nt, n.inputs["Emission Strength"], float(es), (x - 200, y - 300))
     if et:
@@ -1258,7 +1359,7 @@ def _get_material(cast, h, settings):
     elif mat.use_nodes and mat.node_tree:
         _reset_tree(mat)
         for k in ("r5_additive", "r5_vfx", "r5_energy", "r5_anim", "r5_lodfade", "r5_glow", "r5_vctint", "r5_water", "r5_name_color",
-                  "r5_water_edge", "r5_glass", "r5_foliage",
+                  "r5_water_edge", "r5_glass", "r5_foliage", "r5_unlit", "r5_sky_additive", "r5_params", "r5_layer_emissive", "r5_emissive_full", "r5_macro_tint",
                   "r5_flow", "r5_screen", "r5_sign_atlas", "r5_sign_aspect", "r5_scroll"):
             if k in mat:
                 del mat[k]
@@ -1298,7 +1399,7 @@ def _get_material(cast, h, settings):
     atlas = screen_atlas(name, roles) if group is None else None
     if atlas is not None and _build_screen(mat, nt, bsdf, cast, roles, atlas, name):
         return mat
-    if is_glow_material(name) and group is None and ("emissive" in roles or "albedo" in roles):
+    if is_glow_material(name) and group is None and ("emissive" in roles or "albedo" in roles)             and not (_GLOW_SURFACE_RE.search(name.lower()) and "albedo" in roles):
         if _build_glow(mat, nt, cast, roles):
             return mat
     overlay = is_overlay(name)
@@ -1486,6 +1587,14 @@ def _get_material(cast, h, settings):
     if em:
         key = "Emission Color" if "Emission Color" in bsdf.inputs else "Emission"
         e_out = em.outputs["Color"]
+        kind = emissive_kind(em.image)
+        if kind == "flat" and _plain_image(alb.image if alb is not None else None):
+            kind = None
+        if kind == "flat" and alb is not None:
+            e_out = alb.outputs["Color"]
+            em.label = "emissive (flat placeholder, albedo used)"
+        if kind:
+            mat["r5_emissive_full"] = True
         if vctint and col_attr is not None:
             et = _mix_rgba(nt, (x + 300, y - 150), "MULTIPLY")
             _sock(et.inputs, "Factor_Float").default_value = 1.0
@@ -1518,6 +1627,11 @@ def _get_material(cast, h, settings):
     if (alb is not None and group is None and not water and not flow and not overlay
             and _LEAVES_RE.search(name.lower())):
         _make_foliage(mat, nt, bsdf)
+
+    if alb is not None and not blend and group is None and not water and not flow:
+        _macro_tint(mat, nt, bsdf, cast, roles, alb, name)
+    elif alb is not None and alb2 is not None and group is None and not water and not flow:
+        _macro_tint_layered(mat, nt, cast, roles, name)
 
     if settings.cast_extra_textures:
         for role in roles:
@@ -1568,6 +1682,143 @@ def _img_stats(img, size=32):
                 bpy.data.images.remove(small)
             except (RuntimeError, ReferenceError):
                 pass
+
+
+DISPLAY_GLOW = 1.5
+MACRO_TINT_GAIN = 2.0
+WORLD_UV_MAX = 0.05
+MACRO_UV_MAX = 0.01
+
+
+def _uv_scale(c, key):
+    v = c.get(key)
+    try:
+        return math.hypot(float(v[0]), float(v[1]))
+    except (TypeError, ValueError, IndexError):
+        return 0.0
+
+
+def _grey(img):
+    st = _img_stats(img)
+    return st is not None and float(st[0].max() - st[0].min()) <= 0.03 and 0.35 <= float(st[0].mean()) <= 0.65
+
+
+def _tint_image(cast, roles):
+    for role, h2 in roles.items():
+        if not re.fullmatch(r"slot\d+", role):
+            continue
+        img = _image(cast.texture_path(h2), False)
+        ts = _img_stats(img)
+        if ts is None:
+            continue
+        mean, std = ts
+        normal_like = mean[2] < 0.05 and abs(mean[0] - 0.5) < 0.08 and abs(mean[1] - 0.5) < 0.08
+        if not normal_like and float(mean.max() - mean.min()) > 0.08 and std < 0.15:
+            return img
+    return None
+
+
+def _tinted(nt, src, img, ratio, loc):
+    x, y = loc
+    t = nt.nodes.new("ShaderNodeTexImage"); t.image = img; t.label = "macro tint"; t.location = (x, y)
+    if abs(ratio - 1.0) > 1e-3:
+        uv = nt.nodes.new("ShaderNodeUVMap"); uv.location = (x - 400, y)
+        mp = nt.nodes.new("ShaderNodeMapping"); mp.location = (x - 200, y)
+        mp.inputs["Scale"].default_value = (ratio, ratio, 1.0)
+        nt.links.new(uv.outputs["UV"], mp.inputs["Vector"])
+        nt.links.new(mp.outputs["Vector"], t.inputs["Vector"])
+    gain = nt.nodes.new("ShaderNodeVectorMath"); gain.operation = "SCALE"; gain.location = (x + 250, y)
+    gain.inputs["Scale"].default_value = MACRO_TINT_GAIN
+    nt.links.new(t.outputs["Color"], gain.inputs[0])
+    m = _mix_rgba(nt, (x + 450, y), "MULTIPLY")
+    _sock(m.inputs, "Factor_Float").default_value = 1.0
+    nt.links.new(src, _sock(m.inputs, "A_Color"))
+    nt.links.new(gain.outputs[0], _sock(m.inputs, "B_Color"))
+    return _sock(m.outputs, "Result_Color")
+
+
+def _macro_tint(mat, nt, bsdf, cast, roles, alb, name):
+    c = (MATERIAL_PARAMS.get(name.lower()) or {}).get("constants") or {}
+    u1, u2 = _uv_scale(c, "c_uv1RotScaleX"), _uv_scale(c, "c_uv2RotScaleX")
+    if not (0.0 < u2 < MACRO_UV_MAX and 0.0 < u1 < WORLD_UV_MAX and u2 / u1 < 0.5):
+        return False
+    base = bsdf.inputs["Base Color"]
+    if not _grey(alb.image) or not base.links:
+        return False
+    pick = _tint_image(cast, roles)
+    if pick is None:
+        return False
+    x, y = alb.location
+    nt.links.new(_tinted(nt, base.links[0].from_socket, pick, u2 / u1, (x, y - 600)), base)
+    mat["r5_macro_tint"] = True
+    return True
+
+
+def _macro_tint_layered(mat, nt, cast, roles, name):
+    c = (MATERIAL_PARAMS.get(name.lower()) or {}).get("constants") or {}
+    u1, u2 = _uv_scale(c, "c_uv1RotScaleX"), _uv_scale(c, "c_uv2RotScaleX")
+    macro = [v for v in (_uv_scale(c, f"c_uv{i}RotScaleX") for i in (3, 4, 5)) if 0.0 < v < MACRO_UV_MAX]
+    if not macro or not (0.0 < u1 < WORLD_UV_MAX and 0.0 < u2 < WORLD_UV_MAX):
+        return False
+    macro = min(macro)
+    for n in list(nt.nodes):
+        if n.type != "MIX" or getattr(n, "data_type", "RGBA") != "RGBA":
+            continue
+        a, b = _sock(n.inputs, "A_Color"), _sock(n.inputs, "B_Color")
+        if a is None or b is None or not a.links or not b.links:
+            continue
+        na, nb = a.links[0].from_node, b.links[0].from_node
+        if not (na.type == "TEX_IMAGE" and nb.type == "TEX_IMAGE" and na.image and nb.image
+                and "albedo2" in nb.image.name.lower() and "albedo2" not in na.image.name.lower()):
+            continue
+        done = False
+        for sock, node, uv in ((a, na, u1), (b, nb, u2)):
+            if not _grey(node.image) or macro / uv >= 0.5:
+                continue
+            pick = _tint_image(cast, roles)
+            if pick is None:
+                return False
+            x, y = node.location
+            nt.links.new(_tinted(nt, sock.links[0].from_socket, pick, macro / uv, (x, y - 600)), sock)
+            done = True
+        if done:
+            mat["r5_macro_tint"] = True
+        return done
+    return False
+
+
+def _plain_image(img):
+    st = _img_stats(img)
+    if st is None:
+        return True
+    mean, std = st
+    return std < 0.02 and float(mean.max() - mean.min()) < 0.1
+
+
+def emissive_kind(img, size=32):
+    if img is None or not img.size[0]:
+        return None
+    small = None
+    try:
+        small = img.copy()
+        small.scale(size, size)
+        px = np.empty(size * size * 4, np.float32)
+        small.pixels.foreach_get(px)
+    except (RuntimeError, ValueError, AttributeError):
+        return None
+    finally:
+        if small is not None:
+            try:
+                bpy.data.images.remove(small)
+            except (RuntimeError, ReferenceError):
+                pass
+    rgb = px.reshape(-1, 4)[:, :3]
+    lum = rgb @ np.array([0.3, 0.59, 0.11], np.float32)
+    if lum.std() < 0.02 and float(rgb.min()) > 0.9:
+        return "flat"
+    if float((lum > 0.08).mean()) > 0.6 and lum.std() > 0.12 and float(rgb.std(1).mean()) > 0.08:
+        return "full"
+    return None
 
 
 def _ice_detail(cast, cm, roles):
@@ -2322,3 +2573,44 @@ def import_world_cast(path, settings, collection, xf, offset, report=print, cast
     cast.free()
     report(f"Geometry: {nmesh} meshes -> {len(objs)} objects, {len(mat_cache)} materials")
     return objs
+
+
+_SKIN_TEX_RE = r"_([A-Za-z0-9]+)\.(?:png|dds|tga)"
+
+
+def _skin_files(img_dir, name):
+    rx = re.compile(re.escape(name) + _SKIN_TEX_RE, re.IGNORECASE)
+    out = {}
+    try:
+        names = os.listdir(long_path(img_dir))
+    except OSError:
+        return out
+    for f in names:
+        m = rx.fullmatch(f)
+        if m:
+            out.setdefault(m.group(1), f)
+    return out
+
+
+def skin_material(variant, base, model_dir, settings):
+    mat = bpy.data.materials.get(variant)
+    if mat is not None and mat.get("apx_cast") == MAT_VERSION:
+        return mat
+    img_dir = os.path.join(model_dir, "_images")
+    slots = _skin_files(img_dir, base)
+    slots.update(_skin_files(img_dir, variant))
+    shim = CastFile.__new__(CastFile)
+    shim.path = os.path.join(model_dir, variant + ".cast")
+    shim.dir = model_dir
+    shim.meshes, shim.models, shim.bones = [], [], []
+    shim.up = ""
+    shim.files = {}
+    cm = CastMaterial()
+    cm.name = variant
+    cm.type = "pbr"
+    for slot, f in slots.items():
+        key = "skin:" + f
+        shim.files[key] = os.path.join("_images", f)
+        cm.slots[slot] = key
+    shim.materials = {1: cm}
+    return get_material(shim, 1, settings)

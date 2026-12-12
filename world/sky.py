@@ -540,6 +540,61 @@ def use_map_lighting(scene, fog=True):
     return True
 
 
+EXPOSURE_REF_SUN = 0.85
+AUTO_EXPOSURE = "r5_auto_exposure"
+
+
+def auto_exposure(scene):
+    s = scene.r5_settings
+    env = map_environment(s)
+    if env is None:
+        return None
+    sun = s.sky_sun_strength if s.sky_add_sun else 0.0
+    ev = -math.log2(max(sun / EXPOSURE_REF_SUN, 1.0))
+    vs = scene.view_settings
+    prev = scene.get(AUTO_EXPOSURE)
+    if prev is None and abs(vs.exposure) > 1e-4:
+        return None
+    if prev is not None and abs(vs.exposure - float(prev)) > 1e-4:
+        return None
+    vs.exposure = ev
+    scene[AUTO_EXPOSURE] = ev
+    return ev
+
+
+def map_sun_only(scene):
+    s = scene.r5_settings
+    env = map_environment(s)
+    if env is None:
+        return False
+    from ..interface import properties as _props
+    s["sky_sun_color"] = tuple(env["sun_color"])
+    s["sky_sun_strength"] = env["sun_strength"]
+    s["sky_add_sun"] = True
+    s["sky_use_map_sun"] = True
+    _props.sync_sun_sliders(s)
+    return True
+
+
+def apply_sky_light(scene):
+    s = scene.r5_settings
+    _w, mode = _current(scene)
+    if s.map_sky_light:
+        if mode != "MAP":
+            use_map_lighting(scene, fog=False)
+        else:
+            update_live(scene)
+    elif mode == "MAP":
+        from ..interface import properties as _props
+        s["sky_mode"] = 0
+        if abs(s.sky_strength - 1.0) < 1e-6:
+            s["sky_strength"] = _props.PROCEDURAL_SKY_STRENGTH
+        setup_procedural(scene)
+    else:
+        update_live(scene)
+    auto_exposure(scene)
+
+
 def _finish(scene, w, nt, bg, color, mean_lum, mode):
     s = scene.r5_settings
     if s.sky_atmosphere and mode not in ("PROCEDURAL", "MAP"):

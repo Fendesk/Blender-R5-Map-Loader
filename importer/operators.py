@@ -400,6 +400,10 @@ def clear_map(context):
     bpy.data.batch_remove([m for m in bpy.data.materials if m.users == 0])
     bpy.data.batch_remove([i for i in bpy.data.images if i.users == 0])
     remap_build.clear_actions()
+    if "r5_auto_exposure" in scene:
+        if abs(scene.view_settings.exposure - float(scene["r5_auto_exposure"])) < 1e-4:
+            scene.view_settings.exposure = 0.0
+        del scene["r5_auto_exposure"]
     for k in ("apx_offset", "apx_rotators", "apx_map_lights", "apx_fx", "r5_sky_fog", "r5_map_fog", "r5_fog_init", "r5_sky_dome"):
         if k in scene:
             del scene[k]
@@ -587,6 +591,9 @@ def _import_map(context, paths, report, poi, poi_scale):
             if i % 50 == 0:
                 print(f"[R5] models {i}/{len(keys)}")
         wm.progress_end()
+        n_skin, n_var = _apply_skins(placements + sky_pl, available, index, s, scene)
+        if n_skin:
+            report(f"Skins: {n_skin:,} props use one of {n_var} model variants (other leaves, colours...)")
         if s.dedupe_on_import:
             optimize.dedupe_materials()
             optimize.dedupe_images()
@@ -713,10 +720,17 @@ def _import_map(context, paths, report, poi, poi_scale):
             _props.sync_sun_sliders(s)
         if s.import_map_lighting and not sky_only:
             try:
-                if sky.use_map_lighting(scene):
-                    env = sky.map_environment(s)
+                env = sky.map_environment(s)
+                if s.map_sky_light and sky.use_map_lighting(scene):
+                    pass
+                elif sky.map_sun_only(scene):
+                    if scene.get("r5_map_fog") and sky.fog_from_map(scene):
+                        scene["r5_fog_init"] = True
+                    sky.setup_procedural(scene)
+                ev = sky.auto_exposure(scene)
+                if env:
                     report(f"In-game sky: sun {env['sun_strength']:.2f}, ambient {env['ambient_strength']:.2f}"
-                           f"{', map fog on' if s.sky_fog else ''}")
+                           f"{f', exposure {ev:+.1f}' if ev else ''} (Environment > In-game lighting > Sky light)")
             except Exception as exc:  # noqa: BLE001
                 report(f"In-game sky: {exc}")
     progress.stage("Finishing (viewport, movers, LODs)", 0.96, 1.0)
@@ -993,6 +1007,33 @@ def _create_ziplines(ziplines, map_col, map_name, unit, offset):
     obj = bpy.data.objects.new(f"{map_name}_ziplines", cu)
     col.objects.link(obj)
     return obj
+
+
+def _apply_skins(pls, available, index, s, scene):
+    groups = {}
+    for p in pls:
+        if p.skin:
+            key = placement.model_key(p.model)
+            if key in available:
+                groups.setdefault((key, p.skin), []).append(p)
+    n, made = 0, 0
+    for (key, skin), ps in groups.items():
+        progress.update(0.0, f"Model skins: {key} #{skin}")
+        try:
+            vkey = library.ensure_skin(key, skin, index.get(key), s, scene)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[R5] skin {key} #{skin}: {exc}")
+            vkey = None
+        if not vkey:
+            continue
+        available[vkey] = library.get_model_lods(vkey)
+        made += 1
+        for p in ps:
+            path = p.model.replace("\\", "/")
+            head = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
+            p.model = f"{head}{vkey}.rmdl"
+            n += 1
+    return n, made
 
 
 def _xf(p, unit, offset):
